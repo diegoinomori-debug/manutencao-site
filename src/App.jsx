@@ -5503,6 +5503,14 @@ function MaintenanceApp({ currentUser, userProfile }) {
   const [maintenanceSearch, setMaintenanceSearch] = useState("");
   const [maintenanceTypeFilter, setMaintenanceTypeFilter] = useState("全て");
   const [maintenanceEquipmentFilter, setMaintenanceEquipmentFilter] = useState("全て");
+  const [newMaintenanceId, setNewMaintenanceId] = useState(null);
+  const [creatingMaintenance, setCreatingMaintenance] = useState(false);
+  const newMaintenanceRef = useRef(null);
+  useEffect(() => {
+    if (!newMaintenanceId) return;
+    newMaintenanceRef.current?.focus({ preventScroll: true });
+    newMaintenanceRef.current?.scrollIntoView({ block: "start" });
+  }, [newMaintenanceId]);
   const [maintenanceSort, setMaintenanceSort] = useState("urgent");
   const [spareAiInput, setSpareAiInput] = useState("");
   const [spareAiPreview, setSpareAiPreview] = useState(null);
@@ -6538,8 +6546,8 @@ function MaintenanceApp({ currentUser, userProfile }) {
   }
 
   async function addMaintenancePart() {
-    if (!canWriteReports) return;
-    await addDoc(collection(db, "parts"), {
+    if (!canWriteReports || creatingMaintenance || newMaintenanceId) return;
+    const part = {
       equipment: "",
       lineName: "",
       partName: "",
@@ -6585,8 +6593,20 @@ function MaintenanceApp({ currentUser, userProfile }) {
       stockNote: "",
       image: "",
       imageUrl: "",
-    });
-    await loadParts();
+    };
+    setCreatingMaintenance(true);
+    try {
+      const created = await addDoc(collection(db, "parts"), part);
+      const row = { ...part, id: created.id };
+      maintenanceSavedRows.current.set(created.id, row);
+      setParts(rows => [...rows.filter(item => item.id !== created.id), row]);
+      setNewMaintenanceId(created.id);
+    } catch (error) {
+      console.error("Maintenance item creation failed", error);
+      alert("定期保全項目を追加できませんでした。もう一度お試しください。");
+    } finally {
+      setCreatingMaintenance(false);
+    }
   }
 
   function startNewReport() {
@@ -10199,7 +10219,8 @@ function renderHome() {
     const over = maintenanceRows.filter((r) => r.status === "交換超過").length;
     const soon7 = maintenanceRows.filter((r) => r.daysLeft !== "" && r.daysLeft >= 0 && r.daysLeft <= 7).length;
     const soon30 = maintenanceRows.filter((r) => r.daysLeft !== "" && r.daysLeft > 7 && r.daysLeft <= 30).length;
-    const groups = groupMaintenanceRows(filteredMaintenanceRows, row => ({
+    const newRow = maintenanceRows.find(row => row.id === newMaintenanceId);
+    const groups = groupMaintenanceRows(filteredMaintenanceRows.filter(row => row.id !== newMaintenanceId), row => ({
       line: cleanEquipmentName(row.lineName || ""),
       equipment: cleanEquipmentName(row.equipment || row.equipment2Name || row.lineName || ""),
     }), row => normalizeMaintenanceDateInput(row.lastDate), todayText());
@@ -10255,147 +10276,7 @@ function renderHome() {
       return { background: "#dcfce7", color: "#166534" };
     };
 
-    return (
-      <>
-        <div className="header">
-          <div>
-            <h2>🔧 定期保全</h2>
-            <p>保全方式を選んで管理します。定期保全は日数、定量保全は生産数で次回実施日を自動計算します。</p>
-          </div>
-          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-            <label className="primaryButton" style={{ cursor: "pointer" }}>
-              📥 定期保全Excel取込
-              <input
-                type="file"
-                accept=".xlsx,.xls,.xlsm"
-                multiple
-                onChange={handleMaintenanceExcelUpload}
-                style={{ display: "none" }}
-              />
-            </label>
-            <button className="primaryButton" disabled={!canWriteReports} onClick={addMaintenancePart}><Plus size={16} /> 新規追加</button>
-            <button className="primaryButton" onClick={() => setPage("spare")}>📦 予備品から追加</button>
-            <button
-              className="deleteButton"
-              onClick={async () => {
-                if (!confirm("定期保全リストを空にしますか？予備品データは消えません。")) return;
-
-                for (const row of parts) {
-                  if (row.isMaintenanceTarget === true) {
-                    await updateField("parts", row.id, "isMaintenanceTarget", false);
-                  }
-                }
-
-                await loadParts();
-                alert("定期保全リストを空にしました。予備品データは残っています。");
-              }}
-            >
-              🧹 定期保全を空にする
-            </button>
-          </div>
-        </div>
-
-        <div className="tableWrap" style={{ marginBottom: "18px" }}>
-          <h3>🔧 表示メニュー</h3>
-          <SubTabBar items={[{ key: "cards", label: "カード表示", icon: "🧾" }, { key: "urgent", label: "緊急確認", icon: "🚨" }, { key: "stock", label: "部品連携", icon: "🔩" }]} value={maintenanceViewMode} onChange={setMaintenanceViewMode} />
-        </div>
-
-        <div className="cards" style={{ marginBottom: "18px" }}>
-          <div className="card red"><span>🚨 期限超過</span><strong>{over}</strong></div>
-          <div className="card yellow"><span>⚠️ 7日以内</span><strong>{soon7}</strong></div>
-          <div className="card yellow"><span>📅 30日以内</span><strong>{soon30}</strong></div>
-          <div className="card"><span>📅 定期保全（日数）</span><strong>{maintenanceRows.filter((r) => normalizeMaintenanceMode(r.maintenanceMode, r) === "定期保全").length}</strong></div>
-          <div className="card"><span>🏭 定量保全（生産数）</span><strong>{maintenanceRows.filter((r) => normalizeMaintenanceMode(r.maintenanceMode, r) === "定量保全").length}</strong></div>
-          <div className="card"><span>🔢 表示件数</span><strong>{filteredMaintenanceRows.length}</strong></div>
-        </div>
-
-        <div className="tableWrap" style={{ marginBottom: "18px" }}>
-          <h3>🔍 定期保全検索・並び替え</h3>
-          <p>設備名・部位・内容・品番・担当者・保全種類で検索できます。</p>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "10px", alignItems: "center" }}>
-            <ImeSafeInput
-              value={maintenanceSearch}
-              onCommit={setMaintenanceSearch}
-              placeholder="例：76-060 給油 ボウルフィーダ 羽根田 SC-N4"
-              style={{ fontSize: "18px", minHeight: "52px" }}
-            />
-            <select
-              value={maintenanceEquipmentFilter}
-              onChange={(e) => setMaintenanceEquipmentFilter(e.target.value)}
-              style={{ minHeight: "52px", fontSize: "16px" }}
-              aria-label="設備を選択"
-            >
-              {maintenanceEquipmentOptions.map((name) => <option key={name} value={name}>{name === "全て" ? "🏭 すべての設備" : name}</option>)}
-            </select>
-            <select
-              value={maintenanceTypeFilter}
-              onChange={(e) => setMaintenanceTypeFilter(e.target.value)}
-              style={{ minHeight: "52px", fontSize: "16px" }}
-            >
-              {typeOptions.map((type) => <option key={type} value={type}>{type}</option>)}
-            </select>
-            <select
-              value={maintenanceSort}
-              onChange={(e) => setMaintenanceSort(e.target.value)}
-              style={{ minHeight: "52px", fontSize: "16px" }}
-            >
-              <option value="urgent">緊急順</option>
-              <option value="az">ABC / あいうえお順</option>
-              <option value="equipment">設備名順</option>
-              <option value="type">保全種類順</option>
-              <option value="owner">担当者順</option>
-            </select>
-          </div>
-        </div>
-
-        <div className="tableWrap" style={{ marginBottom: "18px", background: "linear-gradient(135deg,#eff6ff,#ffffff)" }}>
-          <h3>🏭 生産数連動の考え方</h3>
-          <p>
-            保全方式で計算ルールを切り替えます。定期保全は日数、定量保全は生産数で次回実施日を自動計算します。
-            <br />
-            定期保全：前回実施日 + 保全周期（日） ／ 定量保全：前回実施日 + 保全サイクル ÷ 1日平均生産数
-          </p>
-        </div>
-
-        {maintenanceRows.length === 0 && (
-          <div className="tableWrap">
-            <div className="calendarEditCard">
-              <h3>定期保全リストは空です。</h3>
-              <p>Excel取込、手入力、または予備品管理の「🔧 定期保全へ追加」から登録できます。</p>
-            </div>
-          </div>
-        )}
-
-        <datalist id="maintenance-equipment-list">
-          {maintenanceEquipmentOptions.filter((name) => name !== "全て").map((name) => <option key={name} value={name} />)}
-        </datalist>
-
-        {maintenanceRows.length > 0 && groups.length === 0 && <p>検索条件に一致する定期保全がありません。</p>}
-        <div style={{ display: "grid", gap: "12px", minWidth: 0 }}>
-          {groups.map(group => (
-            <details key={group.key} className="tableWrap" style={{ minWidth: 0, overflowWrap: "anywhere" }}>
-              <summary style={{ cursor: "pointer", padding: "12px", lineHeight: 1.6 }}>
-                <strong>{[group.line, group.equipment].filter((value, index, names) => value && names.indexOf(value) === index).join(" / ") || "設備未入力"}</strong>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px" }}>
-                  <span>表示 {group.rows.length}件</span>
-                  {group.overdue > 0 && <strong style={{ color: "#b91c1c" }}>期限超過 {group.overdue}件</strong>}
-                  {group.soon > 0 && <strong style={{ color: "#92400e" }}>7日以内 {group.soon}件</strong>}
-                  {group.undated > 0 && <strong style={{ color: "#475569" }}>次回日未設定 {group.undated}件</strong>}
-                  {group.doneToday > 0 && <strong style={{ color: "#166534" }}>本日実施済み {group.doneToday}件</strong>}
-                </div>
-              </summary>
-              <div style={{ display: "grid", gap: "8px", minWidth: 0 }}>
-              {group.rows.map(row => (
-              <details key={row.id} style={{ minWidth: 0 }}>
-                <summary style={{ cursor: "pointer", padding: "10px", background: "#f1f5f9", borderRadius: "8px" }}>
-                  <strong>{[row.maintenanceType, row.sectionName || row.partName || row.equipment2Name, row.maintenanceDetail].filter(Boolean).join(" / ")}</strong>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", marginTop: "4px" }}>
-                    <span style={urgencyStyle(row)}>{urgencyLabel(row)}</span>
-                    <span>次回実施日 {row.nextDate || "未入力"}</span>
-                    <span>前回実施日 {normalizeMaintenanceDateInput(row.lastDate) || "未入力"}</span>
-                    {normalizeMaintenanceDateInput(row.lastDate) === todayText() && <strong style={{ color: "#166534" }}>本日実施済み</strong>}
-                  </div>
-                </summary>
+    const renderMaintenanceEditor = row => (
             <div
               className="tableWrap"
               style={{
@@ -10627,9 +10508,165 @@ function renderHome() {
               <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", marginTop: "16px" }}>
                 <button className="primaryButton" onClick={() => completeMaintenanceRow(row)}>✅ {appLanguage === "en" ? "Completed" : "交換完了"}</button>
                 <button className="primaryButton" onClick={() => saveMaintenanceSchedule(row)}>💾 {appLanguage === "en" ? "Save / Confirm" : "保存確認"}</button>
-                <button className="deleteButton" onClick={() => updateField("parts", row.id, "isMaintenanceTarget", false)}>🗑 {appLanguage === "en" ? "Remove from Maintenance" : "定期保全から外す"}</button>
+                <button className="deleteButton" onClick={async () => {
+                  await updateField("parts", row.id, "isMaintenanceTarget", false);
+                  if (row.id === newMaintenanceId) setNewMaintenanceId(null);
+                }}>🗑 {appLanguage === "en" ? "Remove from Maintenance" : "定期保全から外す"}</button>
               </div>
             </div>
+    );
+
+    return (
+      <>
+        <div className="header">
+          <div>
+            <h2>🔧 定期保全</h2>
+            <p>保全方式を選んで管理します。定期保全は日数、定量保全は生産数で次回実施日を自動計算します。</p>
+          </div>
+          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+            <label className="primaryButton" style={{ cursor: "pointer" }}>
+              📥 定期保全Excel取込
+              <input
+                type="file"
+                accept=".xlsx,.xls,.xlsm"
+                multiple
+                onChange={handleMaintenanceExcelUpload}
+                style={{ display: "none" }}
+              />
+            </label>
+            <button className="primaryButton" disabled={!canWriteReports || creatingMaintenance || Boolean(newRow)} onClick={addMaintenancePart}><Plus size={16} /> {creatingMaintenance ? "追加中…" : "新規追加"}</button>
+            <button className="primaryButton" onClick={() => setPage("spare")}>📦 予備品から追加</button>
+            <button
+              className="deleteButton"
+              onClick={async () => {
+                if (!confirm("定期保全リストを空にしますか？予備品データは消えません。")) return;
+
+                for (const row of parts) {
+                  if (row.isMaintenanceTarget === true) {
+                    await updateField("parts", row.id, "isMaintenanceTarget", false);
+                  }
+                }
+
+                await loadParts();
+                alert("定期保全リストを空にしました。予備品データは残っています。");
+              }}
+            >
+              🧹 定期保全を空にする
+            </button>
+          </div>
+        </div>
+
+        <div className="tableWrap" style={{ marginBottom: "18px" }}>
+          <h3>🔧 表示メニュー</h3>
+          <SubTabBar items={[{ key: "cards", label: "カード表示", icon: "🧾" }, { key: "urgent", label: "緊急確認", icon: "🚨" }, { key: "stock", label: "部品連携", icon: "🔩" }]} value={maintenanceViewMode} onChange={setMaintenanceViewMode} />
+        </div>
+
+        <div className="cards" style={{ marginBottom: "18px" }}>
+          <div className="card red"><span>🚨 期限超過</span><strong>{over}</strong></div>
+          <div className="card yellow"><span>⚠️ 7日以内</span><strong>{soon7}</strong></div>
+          <div className="card yellow"><span>📅 30日以内</span><strong>{soon30}</strong></div>
+          <div className="card"><span>📅 定期保全（日数）</span><strong>{maintenanceRows.filter((r) => normalizeMaintenanceMode(r.maintenanceMode, r) === "定期保全").length}</strong></div>
+          <div className="card"><span>🏭 定量保全（生産数）</span><strong>{maintenanceRows.filter((r) => normalizeMaintenanceMode(r.maintenanceMode, r) === "定量保全").length}</strong></div>
+          <div className="card"><span>🔢 表示件数</span><strong>{filteredMaintenanceRows.length}</strong></div>
+        </div>
+
+        <div className="tableWrap" style={{ marginBottom: "18px" }}>
+          <h3>🔍 定期保全検索・並び替え</h3>
+          <p>設備名・部位・内容・品番・担当者・保全種類で検索できます。</p>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "10px", alignItems: "center" }}>
+            <ImeSafeInput
+              value={maintenanceSearch}
+              onCommit={setMaintenanceSearch}
+              placeholder="例：76-060 給油 ボウルフィーダ 羽根田 SC-N4"
+              style={{ fontSize: "18px", minHeight: "52px" }}
+            />
+            <select
+              value={maintenanceEquipmentFilter}
+              onChange={(e) => setMaintenanceEquipmentFilter(e.target.value)}
+              style={{ minHeight: "52px", fontSize: "16px" }}
+              aria-label="設備を選択"
+            >
+              {maintenanceEquipmentOptions.map((name) => <option key={name} value={name}>{name === "全て" ? "🏭 すべての設備" : name}</option>)}
+            </select>
+            <select
+              value={maintenanceTypeFilter}
+              onChange={(e) => setMaintenanceTypeFilter(e.target.value)}
+              style={{ minHeight: "52px", fontSize: "16px" }}
+            >
+              {typeOptions.map((type) => <option key={type} value={type}>{type}</option>)}
+            </select>
+            <select
+              value={maintenanceSort}
+              onChange={(e) => setMaintenanceSort(e.target.value)}
+              style={{ minHeight: "52px", fontSize: "16px" }}
+            >
+              <option value="urgent">緊急順</option>
+              <option value="az">ABC / あいうえお順</option>
+              <option value="equipment">設備名順</option>
+              <option value="type">保全種類順</option>
+              <option value="owner">担当者順</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="tableWrap" style={{ marginBottom: "18px", background: "linear-gradient(135deg,#eff6ff,#ffffff)" }}>
+          <h3>🏭 生産数連動の考え方</h3>
+          <p>
+            保全方式で計算ルールを切り替えます。定期保全は日数、定量保全は生産数で次回実施日を自動計算します。
+            <br />
+            定期保全：前回実施日 + 保全周期（日） ／ 定量保全：前回実施日 + 保全サイクル ÷ 1日平均生産数
+          </p>
+        </div>
+
+        {maintenanceRows.length === 0 && (
+          <div className="tableWrap">
+            <div className="calendarEditCard">
+              <h3>定期保全リストは空です。</h3>
+              <p>Excel取込、手入力、または予備品管理の「🔧 定期保全へ追加」から登録できます。</p>
+            </div>
+          </div>
+        )}
+
+        <datalist id="maintenance-equipment-list">
+          {maintenanceEquipmentOptions.filter((name) => name !== "全て").map((name) => <option key={name} value={name} />)}
+        </datalist>
+
+        {newRow && (
+          <section ref={newMaintenanceRef} tabIndex={-1} aria-label="新規定期保全" style={{ scrollMarginTop: "16px" }}>
+            <div className="header">
+              <h3>新規定期保全</h3>
+              <button type="button" className="primaryButton" onClick={() => setNewMaintenanceId(null)}>一覧に戻る</button>
+            </div>
+            {renderMaintenanceEditor(newRow)}
+          </section>
+        )}
+        {!newRow && maintenanceRows.length > 0 && groups.length === 0 && <p>検索条件に一致する定期保全がありません。</p>}
+        <div style={{ display: "grid", gap: "12px", minWidth: 0 }}>
+          {groups.map(group => (
+            <details key={group.key} className="tableWrap" style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+              <summary style={{ cursor: "pointer", padding: "12px", lineHeight: 1.6 }}>
+                <strong>{[group.line, group.equipment].filter((value, index, names) => value && names.indexOf(value) === index).join(" / ") || "設備未入力"}</strong>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px" }}>
+                  <span>表示 {group.rows.length}件</span>
+                  {group.overdue > 0 && <strong style={{ color: "#b91c1c" }}>期限超過 {group.overdue}件</strong>}
+                  {group.soon > 0 && <strong style={{ color: "#92400e" }}>7日以内 {group.soon}件</strong>}
+                  {group.undated > 0 && <strong style={{ color: "#475569" }}>次回日未設定 {group.undated}件</strong>}
+                  {group.doneToday > 0 && <strong style={{ color: "#166534" }}>本日実施済み {group.doneToday}件</strong>}
+                </div>
+              </summary>
+              <div style={{ display: "grid", gap: "8px", minWidth: 0 }}>
+              {group.rows.map(row => (
+              <details key={row.id} style={{ minWidth: 0 }}>
+                <summary style={{ cursor: "pointer", padding: "10px", background: "#f1f5f9", borderRadius: "8px" }}>
+                  <strong>{[row.maintenanceType, row.sectionName || row.partName || row.equipment2Name, row.maintenanceDetail].filter(Boolean).join(" / ")}</strong>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", marginTop: "4px" }}>
+                    <span style={urgencyStyle(row)}>{urgencyLabel(row)}</span>
+                    <span>次回実施日 {row.nextDate || "未入力"}</span>
+                    <span>前回実施日 {normalizeMaintenanceDateInput(row.lastDate) || "未入力"}</span>
+                    {normalizeMaintenanceDateInput(row.lastDate) === todayText() && <strong style={{ color: "#166534" }}>本日実施済み</strong>}
+                  </div>
+                </summary>
+                {renderMaintenanceEditor(row)}
               </details>
               ))}
               </div>
