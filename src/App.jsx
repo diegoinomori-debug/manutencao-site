@@ -4010,6 +4010,40 @@ tbody tr:hover td { background:#f8fbff !important; }
   .miyamaHomeHeroText h1 { font-size:34px !important; letter-spacing:-1.4px !important; }
   .miyamaHomeHero::after { display:none; }
 }
+.miyamaPageContent {
+  min-width: 0;
+}
+
+.miyamaPageContent .tableWrap,
+.miyamaPageContent .calendarEditCard,
+.miyamaPageContent .card {
+  box-shadow: 0 2px 8px rgba(15, 23, 42, .05) !important;
+}
+
+.miyamaPageTools {
+  margin-top: 16px;
+  border: 1px solid #dbe3ef;
+  border-radius: 14px;
+  background: #fff;
+}
+
+.miyamaPageTools > summary {
+  cursor: pointer;
+  padding: 12px 16px;
+  color: #334155;
+  font-weight: 700;
+}
+
+.miyamaPageTools > div {
+  padding: 0 12px 12px;
+  min-width: 0;
+}
+
+.miyamaPageTools > summary:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
 `;
 
 
@@ -5573,7 +5607,6 @@ function MaintenanceApp({ currentUser, userProfile }) {
   // Uses data already loaded in memory, so opening details creates ZERO extra Firestore reads.
   const [analysisDrilldown, setAnalysisDrilldown] = useState(null);
   const [reportViewMode, setReportViewMode] = useState("summary");
-  const [maintenanceViewMode, setMaintenanceViewMode] = useState("cards");
   const [workViewMode, setWorkViewMode] = useState("cards");
 
   const [newReport, setNewReport] = useState(null);
@@ -10521,63 +10554,24 @@ function renderHome() {
         <div className="header">
           <div>
             <h2>🔧 定期保全</h2>
-            <p>保全方式を選んで管理します。定期保全は日数、定量保全は生産数で次回実施日を自動計算します。</p>
           </div>
-          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-            <label className="primaryButton" style={{ cursor: "pointer" }}>
-              📥 定期保全Excel取込
-              <input
-                type="file"
-                accept=".xlsx,.xls,.xlsm"
-                multiple
-                onChange={handleMaintenanceExcelUpload}
-                style={{ display: "none" }}
-              />
-            </label>
-            <button className="primaryButton" disabled={!canWriteReports || creatingMaintenance || Boolean(newRow)} onClick={addMaintenancePart}><Plus size={16} /> {creatingMaintenance ? "追加中…" : "新規追加"}</button>
-            <button className="primaryButton" onClick={() => setPage("spare")}>📦 予備品から追加</button>
-            <button
-              className="deleteButton"
-              onClick={async () => {
-                if (!confirm("定期保全リストを空にしますか？予備品データは消えません。")) return;
-
-                for (const row of parts) {
-                  if (row.isMaintenanceTarget === true) {
-                    await updateField("parts", row.id, "isMaintenanceTarget", false);
-                  }
-                }
-
-                await loadParts();
-                alert("定期保全リストを空にしました。予備品データは残っています。");
-              }}
-            >
-              🧹 定期保全を空にする
-            </button>
-          </div>
-        </div>
-
-        <div className="tableWrap" style={{ marginBottom: "18px" }}>
-          <h3>🔧 表示メニュー</h3>
-          <SubTabBar items={[{ key: "cards", label: "カード表示", icon: "🧾" }, { key: "urgent", label: "緊急確認", icon: "🚨" }, { key: "stock", label: "部品連携", icon: "🔩" }]} value={maintenanceViewMode} onChange={setMaintenanceViewMode} />
+          <button className="primaryButton" disabled={!canWriteReports || creatingMaintenance || Boolean(newRow)} onClick={addMaintenancePart}><Plus size={16} /> {creatingMaintenance ? "追加中…" : "新規追加"}</button>
         </div>
 
         <div className="cards" style={{ marginBottom: "18px" }}>
           <div className="card red"><span>🚨 期限超過</span><strong>{over}</strong></div>
           <div className="card yellow"><span>⚠️ 7日以内</span><strong>{soon7}</strong></div>
           <div className="card yellow"><span>📅 30日以内</span><strong>{soon30}</strong></div>
-          <div className="card"><span>📅 定期保全（日数）</span><strong>{maintenanceRows.filter((r) => normalizeMaintenanceMode(r.maintenanceMode, r) === "定期保全").length}</strong></div>
-          <div className="card"><span>🏭 定量保全（生産数）</span><strong>{maintenanceRows.filter((r) => normalizeMaintenanceMode(r.maintenanceMode, r) === "定量保全").length}</strong></div>
           <div className="card"><span>🔢 表示件数</span><strong>{filteredMaintenanceRows.length}</strong></div>
         </div>
 
         <div className="tableWrap" style={{ marginBottom: "18px" }}>
-          <h3>🔍 定期保全検索・並び替え</h3>
-          <p>設備名・部位・内容・品番・担当者・保全種類で検索できます。</p>
+          <h3>設備・作業を検索</h3>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "10px", alignItems: "center" }}>
             <ImeSafeInput
               value={maintenanceSearch}
               onCommit={setMaintenanceSearch}
-              placeholder="例：76-060 給油 ボウルフィーダ 羽根田 SC-N4"
+              placeholder="設備名・部品名・作業内容"
               style={{ fontSize: "18px", minHeight: "52px" }}
             />
             <select
@@ -10607,15 +10601,6 @@ function renderHome() {
               <option value="owner">担当者順</option>
             </select>
           </div>
-        </div>
-
-        <div className="tableWrap" style={{ marginBottom: "18px", background: "linear-gradient(135deg,#eff6ff,#ffffff)" }}>
-          <h3>🏭 生産数連動の考え方</h3>
-          <p>
-            保全方式で計算ルールを切り替えます。定期保全は日数、定量保全は生産数で次回実施日を自動計算します。
-            <br />
-            定期保全：前回実施日 + 保全周期（日） ／ 定量保全：前回実施日 + 保全サイクル ÷ 1日平均生産数
-          </p>
         </div>
 
         {maintenanceRows.length === 0 && (
@@ -10673,6 +10658,53 @@ function renderHome() {
             </details>
           ))}
         </div>
+        <details className="tableWrap" style={{ marginTop: "14px" }}>
+          <summary style={{ cursor: "pointer", padding: "10px 0", fontWeight: 700 }}>取込・管理</summary>
+          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+            <label className="primaryButton" style={{ cursor: "pointer" }}>
+              📥 定期保全Excel取込
+              <input
+                type="file"
+                accept=".xlsx,.xls,.xlsm"
+                multiple
+                onChange={handleMaintenanceExcelUpload}
+                style={{ display: "none" }}
+              />
+            </label>
+            <button className="primaryButton" onClick={() => setPage("spare")}>📦 予備品から追加</button>
+            <button
+              className="deleteButton"
+              onClick={async () => {
+                if (!confirm("定期保全リストを空にしますか？予備品データは消えません。")) return;
+
+                for (const row of parts) {
+                  if (row.isMaintenanceTarget === true) {
+                    await updateField("parts", row.id, "isMaintenanceTarget", false);
+                  }
+                }
+
+                await loadParts();
+                alert("定期保全リストを空にしました。予備品データは残っています。");
+              }}
+            >
+              🧹 定期保全を空にする
+            </button>
+          </div>
+        </details>
+        <details className="tableWrap" style={{ marginTop: "10px" }}>
+          <summary style={{ cursor: "pointer", padding: "10px 0", fontWeight: 700 }}>使い方・全体検索</summary>
+          {renderPageGuide()}
+        <div className="tableWrap" style={{ marginBottom: "18px", background: "linear-gradient(135deg,#eff6ff,#ffffff)" }}>
+          <h3>🏭 生産数連動の考え方</h3>
+          <p>
+            保全方式で計算ルールを切り替えます。定期保全は日数、定量保全は生産数で次回実施日を自動計算します。
+            <br />
+            定期保全：前回実施日 + 保全周期（日） ／ 定量保全：前回実施日 + 保全サイクル ÷ 1日平均生産数
+          </p>
+        </div>
+          {renderGlobalSearchBox()}
+          {renderReportReadControls()}
+        </details>
       </>
     );
   }
@@ -17528,6 +17560,17 @@ Requirements:
 
 const mobilePageLabel = { ja: "ページを選択", en: "Select page", es: "Seleccionar página", th: "เลือกหน้า" }[appLanguage] || "ページを選択";
 const mobilePageValue = menuItems.some(item => item.key === page) ? page : "";
+const showGlobalSearch = !["home", "miyamaAi", "spare", "maintenance"].includes(page);
+const showReportControls = !["analytics", "equipmentCards", "approvedReports", "maintenance"].includes(page);
+const showReportErrors = showReportControls && Boolean(reportReadError || reportLinkError);
+const pageGuide = !["spare", "maintenance"].includes(page) ? renderPageGuide() : null;
+const showPageTools = showGlobalSearch || pageGuide || (showReportControls && reportHasMore && !showReportErrors);
+const pageToolsLabel = {
+  ja: "検索・使い方",
+  en: "Search and help",
+  es: "Búsqueda y ayuda",
+  th: "ค้นหาและวิธีใช้",
+}[appLanguage] || "検索・使い方";
 
 return (
   <div className="page">
@@ -17620,12 +17663,21 @@ return (
         </button>
       </div>
 
-      {page !== "home" && page !== "miyamaAi" && page !== "spare" && renderGlobalSearchBox()}
-
-      {page !== "spare" && renderPageGuide()}
       {renderDashboardQueueBanner()}
-      {page !== "analytics" && page !== "equipmentCards" && page !== "approvedReports" && renderReportReadControls()}
-      {renderCurrentPage()}
+      {showReportErrors && renderReportReadControls()}
+      <main className="miyamaPageContent">
+        {renderCurrentPage()}
+      </main>
+      {showPageTools && (
+        <details key={page} className="miyamaPageTools">
+          <summary>{pageToolsLabel}</summary>
+          <div>
+            {showGlobalSearch && renderGlobalSearchBox()}
+            {pageGuide}
+            {showReportControls && !showReportErrors && renderReportReadControls()}
+          </div>
+        </details>
+      )}
       <ReportPhotoPreview photo={reportPhotoPreview} onClose={() => setReportPhotoPreview(null)} />
       {renderAnalysisDrilldown()}
 
