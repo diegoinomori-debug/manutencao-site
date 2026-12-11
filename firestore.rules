@@ -20,7 +20,10 @@ service cloud.firestore {
     }
 
     function role() {
-      return profile().get('role', 'operator');
+      let storedRole = profile().get('role', 'operator');
+      return storedRole == null || storedRole == ''
+        || (storedRole is string && storedRole.lower() == 'operator')
+        ? 'operator' : storedRole;
     }
 
     function canWrite() {

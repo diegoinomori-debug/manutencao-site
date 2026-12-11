@@ -1,4 +1,7 @@
+import { buildPlannedWorkCalendar } from "./utils/plannedWorkCalendar";
 import { calculateReport } from "./utils/reportCalculations";
+import { writeReportWorkbook } from "./utils/reportWorkbook";
+import { groupMaintenanceRows } from "./utils/maintenanceGroups";
 import { toLocalDateText, parseLocalDate, normalizeDateTime, normalizeDateOnly, reportPeriodDate, equipmentHistoryDate } from "./utils/reportDates";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 // V14: 日本語IME対応、設備選択、日付入力補正、次回実施日・残り日数の即時計算を安定化。
@@ -7322,41 +7325,7 @@ function MaintenanceApp({ currentUser, userProfile }) {
         deletable: false,
       }));
 
-    const manualEvents = calendarEvents.map((event) => ({
-      ...event,
-      sourceId: event.id,
-      sourceType: "calendar",
-      page: "calendar",
-      deletable: true,
-    }));
-
-    // 計画工事を保存すると calendar にも1件作成されます。
-    // そのため plannedWorks をそのまま足すと同じ予定が2枚表示されます。
-    // calendar 側に plannedWorkId があるものは重複防止のため plannedWorks 側を表示しません。
-    const linkedPlannedWorkIds = new Set(
-      manualEvents
-        .map((event) => event.plannedWorkId)
-        .filter(Boolean)
-    );
-
-    const plannedWorkEvents = plannedWorks
-      .filter((work) => work.date)
-      .filter((work) => !linkedPlannedWorkIds.has(work.id))
-      .map((work) => ({
-        id: `planned-${work.id}`,
-        sourceId: work.id,
-        sourceType: "plannedWorks",
-        page: "work",
-        date: work.date,
-        time: "",
-        title: `計画工事：${work.title || work.equipment || "工事"}`,
-        detail: [work.equipment, work.purpose, work.detail, work.status].filter(Boolean).join(" / "),
-        owner: work.owner || "",
-        importance: "重要",
-        category: "計画工事",
-        image: work.image || "",
-        deletable: false,
-      }));
+    const { manualEvents, plannedWorkEvents } = buildPlannedWorkCalendar(calendarEvents, plannedWorks);
 
     return [
       ...manualEvents,
@@ -8215,12 +8184,15 @@ Do not recommend bypassing guards, interlocks, lockout/tagout, or electrical pro
     window.prompt("このリンクをコピーしてください。", url);
   }
 
-  function exportReportCsv(row) {
-    const calc = calculateReport(row);
-    const headers = ["作成日", "設備名", "ライン名", "作業者", "不具合現象", "不具合箇所", "なぜ1", "なぜ2", "なぜ3", "処置内容", "停止時間H", "労務費", "部品費", "合計費用", "承認状態"];
-    const values = [row.createdAt, row.equipment, row.lineName, row.worker, row.phenomenon, row.troublePoint, row.why1, row.why2, row.why3, row.action, calc.stopTimeHours, calc.laborCost, calc.partsCost, calc.totalCost, row.approvalStatus];
-    const csv = [headers.map(makeCsvSafe).join(","), values.map(makeCsvSafe).join(",")].join("\n");
-    downloadTextFile(`MIYAMA_保全報告書_${row.equipment || row.id || todayText()}.csv`, "\ufeff" + csv, "text/csv;charset=utf-8");
+  function exportReportExcel(row) {
+    try {
+      const name = String(row.equipment || row.id || todayText()).replace(/[\\/:*?"<>|]/g, "_");
+      downloadTextFile(`MIYAMA_保全修理報告書_${name}.xlsx`, writeReportWorkbook(row),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    } catch (error) {
+      console.error("Report Excel export failed", error);
+      alert("Excel帳票をダウンロードできませんでした。もう一度お試しください。");
+    }
   }
 
   function printReport(row) {
@@ -10227,6 +10199,14 @@ function renderHome() {
     const over = maintenanceRows.filter((r) => r.status === "交換超過").length;
     const soon7 = maintenanceRows.filter((r) => r.daysLeft !== "" && r.daysLeft >= 0 && r.daysLeft <= 7).length;
     const soon30 = maintenanceRows.filter((r) => r.daysLeft !== "" && r.daysLeft > 7 && r.daysLeft <= 30).length;
+    const groups = groupMaintenanceRows(filteredMaintenanceRows, row => ({
+      line: cleanEquipmentName(row.lineName || ""),
+      equipment: cleanEquipmentName(row.equipment || row.equipment2Name || row.lineName || ""),
+    }), row => normalizeMaintenanceDateInput(row.lastDate), todayText());
+    if (maintenanceSort === "urgent") {
+      const priority = group => group.overdue ? 0 : group.soon ? 1 : group.undated ? 2 : 3;
+      groups.sort((a, b) => priority(a) - priority(b));
+    }
 
     const typeColor = (type) => {
       if (type === "交換") return "#fee2e2";
@@ -10332,7 +10312,7 @@ function renderHome() {
         <div className="tableWrap" style={{ marginBottom: "18px" }}>
           <h3>🔍 定期保全検索・並び替え</h3>
           <p>設備名・部位・内容・品番・担当者・保全種類で検索できます。</p>
-          <div style={{ display: "grid", gridTemplateColumns: "minmax(260px,1fr) 240px 180px 190px", gap: "10px", alignItems: "center" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "10px", alignItems: "center" }}>
             <ImeSafeInput
               value={maintenanceSearch}
               onCommit={setMaintenanceSearch}
@@ -10390,10 +10370,33 @@ function renderHome() {
           {maintenanceEquipmentOptions.filter((name) => name !== "全て").map((name) => <option key={name} value={name} />)}
         </datalist>
 
-        <div style={{ display: "grid", gap: "18px" }}>
-          {filteredMaintenanceRows.map((row) => (
+        {maintenanceRows.length > 0 && groups.length === 0 && <p>検索条件に一致する定期保全がありません。</p>}
+        <div style={{ display: "grid", gap: "12px", minWidth: 0 }}>
+          {groups.map(group => (
+            <details key={group.key} className="tableWrap" style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+              <summary style={{ cursor: "pointer", padding: "12px", lineHeight: 1.6 }}>
+                <strong>{[group.line, group.equipment].filter((value, index, names) => value && names.indexOf(value) === index).join(" / ") || "設備未入力"}</strong>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px" }}>
+                  <span>表示 {group.rows.length}件</span>
+                  {group.overdue > 0 && <strong style={{ color: "#b91c1c" }}>期限超過 {group.overdue}件</strong>}
+                  {group.soon > 0 && <strong style={{ color: "#92400e" }}>7日以内 {group.soon}件</strong>}
+                  {group.undated > 0 && <strong style={{ color: "#475569" }}>次回日未設定 {group.undated}件</strong>}
+                  {group.doneToday > 0 && <strong style={{ color: "#166534" }}>本日実施済み {group.doneToday}件</strong>}
+                </div>
+              </summary>
+              <div style={{ display: "grid", gap: "8px", minWidth: 0 }}>
+              {group.rows.map(row => (
+              <details key={row.id} style={{ minWidth: 0 }}>
+                <summary style={{ cursor: "pointer", padding: "10px", background: "#f1f5f9", borderRadius: "8px" }}>
+                  <strong>{[row.maintenanceType, row.sectionName || row.partName || row.equipment2Name, row.maintenanceDetail].filter(Boolean).join(" / ")}</strong>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", marginTop: "4px" }}>
+                    <span style={urgencyStyle(row)}>{urgencyLabel(row)}</span>
+                    <span>次回実施日 {row.nextDate || "未入力"}</span>
+                    <span>前回実施日 {normalizeMaintenanceDateInput(row.lastDate) || "未入力"}</span>
+                    {normalizeMaintenanceDateInput(row.lastDate) === todayText() && <strong style={{ color: "#166534" }}>本日実施済み</strong>}
+                  </div>
+                </summary>
             <div
-              key={row.id}
               className="tableWrap"
               style={{
                 borderLeft: row.daysLeft !== "" && row.daysLeft < 0 ? "8px solid #ef4444" : row.daysLeft !== "" && row.daysLeft <= 7 ? "8px solid #f97316" : "8px solid #2563eb",
@@ -10627,6 +10630,10 @@ function renderHome() {
                 <button className="deleteButton" onClick={() => updateField("parts", row.id, "isMaintenanceTarget", false)}>🗑 {appLanguage === "en" ? "Remove from Maintenance" : "定期保全から外す"}</button>
               </div>
             </div>
+              </details>
+              ))}
+              </div>
+            </details>
           ))}
         </div>
       </>
@@ -12776,7 +12783,7 @@ function renderHome() {
               </button>
             )}
             <button className="primaryButton" onClick={() => printReport(row)}><Printer size={16} /> PDF/印刷</button>
-            <button className="primaryButton" onClick={() => exportReportCsv(row)}><FileSpreadsheet size={16} /> Excel/CSV</button>
+            <button className="primaryButton" onClick={() => exportReportExcel(row)}><FileSpreadsheet size={16} /> Excel帳票（.xlsx）</button>
             <button className="primaryButton" onClick={() => copyReportLink(sourceRow.id)}><Link2 size={16} /> {appLanguage === "en" ? "Report link" : "報告書リンク"}</button>
             {isAdmin && canWriteReports && <button className="deleteButton" onClick={() => removeItem("maintenanceReports", sourceRow.id)}><Trash2 size={16} /> 削除</button>}
           </div>
@@ -13525,23 +13532,23 @@ function renderHome() {
               </label>
 
               <label>🏗️ 工事件名
-                <input value={newPlannedWork.title || ""} onChange={(e) => setNewPlannedWork({ ...newPlannedWork, title: e.target.value })} />
+                <input name="planned-work-title" autoComplete="off" value={newPlannedWork.title || ""} onChange={(e) => setNewPlannedWork({ ...newPlannedWork, title: e.target.value })} />
               </label>
 
               <label>⚙️ 設備名
-                <input value={newPlannedWork.equipment || ""} onChange={(e) => setNewPlannedWork({ ...newPlannedWork, equipment: e.target.value })} />
+                <input name="planned-work-equipment" autoComplete="off" value={newPlannedWork.equipment || ""} onChange={(e) => setNewPlannedWork({ ...newPlannedWork, equipment: e.target.value })} />
               </label>
 
               <label>🎯 目的
-                <input value={newPlannedWork.purpose || ""} onChange={(e) => setNewPlannedWork({ ...newPlannedWork, purpose: e.target.value })} />
+                <input name="planned-work-purpose" autoComplete="off" value={newPlannedWork.purpose || ""} onChange={(e) => setNewPlannedWork({ ...newPlannedWork, purpose: e.target.value })} />
               </label>
 
               <label>👤 担当者
-                <input value={newPlannedWork.owner || ""} onChange={(e) => setNewPlannedWork({ ...newPlannedWork, owner: e.target.value })} />
+                <input name="planned-work-owner" autoComplete="off" value={newPlannedWork.owner || ""} onChange={(e) => setNewPlannedWork({ ...newPlannedWork, owner: e.target.value })} />
               </label>
 
               <label>📈 進捗 %
-                <input type="number" min="0" max="100" value={newPlannedWork.progress || 0} onChange={(e) => setNewPlannedWork({ ...newPlannedWork, progress: e.target.value })} />
+                <input name="planned-work-progress" autoComplete="off" type="number" min="0" max="100" value={newPlannedWork.progress || 0} onChange={(e) => setNewPlannedWork({ ...newPlannedWork, progress: e.target.value })} />
               </label>
 
               <label>📌 状態
@@ -13630,23 +13637,23 @@ function renderHome() {
                 </label>
 
                 <label>🏗️ 工事件名
-                  <input value={row.title || ""} disabled={!canWriteReports} onChange={(e) => updateField("plannedWorks", row.id, "title", e.target.value)} />
+                  <input name="planned-work-title" autoComplete="off" value={row.title || ""} disabled={!canWriteReports} onChange={(e) => updateField("plannedWorks", row.id, "title", e.target.value)} />
                 </label>
 
                 <label>⚙️ 設備名
-                  <input value={row.equipment || ""} disabled={!canWriteReports} onChange={(e) => updateField("plannedWorks", row.id, "equipment", e.target.value)} />
+                  <input name="planned-work-equipment" autoComplete="off" value={row.equipment || ""} disabled={!canWriteReports} onChange={(e) => updateField("plannedWorks", row.id, "equipment", e.target.value)} />
                 </label>
 
                 <label>🎯 目的
-                  <input value={row.purpose || ""} disabled={!canWriteReports} onChange={(e) => updateField("plannedWorks", row.id, "purpose", e.target.value)} />
+                  <input name="planned-work-purpose" autoComplete="off" value={row.purpose || ""} disabled={!canWriteReports} onChange={(e) => updateField("plannedWorks", row.id, "purpose", e.target.value)} />
                 </label>
 
                 <label>👤 担当者
-                  <input value={row.owner || ""} disabled={!canWriteReports} onChange={(e) => updateField("plannedWorks", row.id, "owner", e.target.value)} />
+                  <input name="planned-work-owner" autoComplete="off" value={row.owner || ""} disabled={!canWriteReports} onChange={(e) => updateField("plannedWorks", row.id, "owner", e.target.value)} />
                 </label>
 
                 <label>📈 進捗 %
-                  <input type="number" min="0" max="100" value={row.progress || 0} disabled={!canWriteReports} onChange={(e) => updateField("plannedWorks", row.id, "progress", e.target.value)} />
+                  <input name="planned-work-progress" autoComplete="off" type="number" min="0" max="100" value={row.progress || 0} disabled={!canWriteReports} onChange={(e) => updateField("plannedWorks", row.id, "progress", e.target.value)} />
                 </label>
 
                 <label>📌 状態
@@ -14708,6 +14715,27 @@ function renderHome() {
     return rules.find((rule) => rule.words.some((word) => text.includes(word))) || { reason: "その他・未分類", solution: "発生条件を保全報告書で確認し、同一アラームの発生傾向を見て対策を設定してください。" };
   }
 
+  function cleanMachineName(value) {
+    const raw = String(value || "").trim();
+
+    // CSVに設備名が入っていない場合でも、画面上で「設備未設定」と出さず、
+    // このラインの標準設備名として表示します。
+    if (!raw || raw === "設備未設定" || raw === "未設定" || raw === "未入力" || raw === "-") {
+      return "NL自動機";
+    }
+
+    const parts = raw.split(/[\/／]/).map((x) => x.trim()).filter(Boolean);
+    const name = (parts.length ? parts[parts.length - 1] : raw)
+      .replace(/自働/g, "自動")
+      .replace(/設備未設定/g, "NL自動機")
+      .replace(/未設定/g, "NL自動機")
+      .replace(/未入力/g, "NL自動機")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    return name || "NL自動機";
+  }
+
   function getProductionAnalysis() {
     const keyword = productionSearch.toLowerCase().trim();
     const keywords = keyword ? keyword.split(/[\s　]+/).filter(Boolean) : [];
@@ -14813,26 +14841,6 @@ function renderHome() {
 
   function renderProductionCondition() {
     const normalizeKey = (value) => String(value || "").trim() || "未入力";
-    const cleanMachineName = (value) => {
-      const raw = String(value || "").trim();
-
-      // CSVに設備名が入っていない場合でも、画面上で「設備未設定」と出さず、
-      // このラインの標準設備名として表示します。
-      if (!raw || raw === "設備未設定" || raw === "未設定" || raw === "未入力" || raw === "-") {
-        return "NL自動機";
-      }
-
-      const parts = raw.split(/[\/／]/).map((x) => x.trim()).filter(Boolean);
-      const name = (parts.length ? parts[parts.length - 1] : raw)
-        .replace(/自働/g, "自動")
-        .replace(/設備未設定/g, "NL自動機")
-        .replace(/未設定/g, "NL自動機")
-        .replace(/未入力/g, "NL自動機")
-        .replace(/\s+/g, " ")
-        .trim();
-
-      return name || "NL自動機";
-    };
     const normalizeMachineKey = (value) => cleanMachineName(value);
     const formatHours = (value) => `${Number(value || 0).toFixed(1)}H`;
     const formatMoney = (value) => `¥${Number(value || 0).toLocaleString()}`;
