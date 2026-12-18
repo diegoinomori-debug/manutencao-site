@@ -53,6 +53,11 @@ service cloud.firestore {
         );
     }
 
+    // Task workflows and history are written only by the authenticated Tasks API.
+    match /serviceTasks/{document=**} {
+      allow read, write: if false;
+    }
+
     match /users/{userId} {
       allow read: if signedIn()
         && (request.auth.uid == userId || isAdmin());

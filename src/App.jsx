@@ -46,6 +46,7 @@ import SimilarProblems from "./components/SimilarProblems";
 import LoginScreen from "./components/LoginScreen";
 import MachineCard from "./components/MachineCard";
 import ShiftHandover from "./components/ShiftHandover";
+import ServiceTasks from "./components/ServiceTasks";
 import MachinePlanImport from "./components/MachinePlanImport";
 import PublicMachineCard from "./components/PublicMachineCard";
 import { EQUIPMENT_CATALOG, equipmentKey, equipmentLabel, equipmentNamesFromRecord, matchPilotEquipment, parseEquipmentKey } from "./utils/equipmentIdentity";
@@ -5297,6 +5298,7 @@ function MaintenanceApp({ currentUser, userProfile }) {
   const [reportLinkError, setReportLinkError] = useState(false);
   const [similarProblems, setSimilarProblems] = useState([]);
   const [plannedWorks, setPlannedWorks] = useState([]);
+  const [taskLinkedRecord, setTaskLinkedRecord] = useState(null);
 
   // ===== MIYAMA Elite Phase 5: new equipment management =====
   const [newEquipmentProjects, setNewEquipmentProjects] = useState([]);
@@ -6077,6 +6079,33 @@ function MaintenanceApp({ currentUser, userProfile }) {
     setReportSearch(row.id);
     setReportPage(1);
     setPage("report");
+  }
+
+  async function openTaskLinkedRecord({ kind, id }) {
+    const targets = {
+      report: ["maintenanceReports", "report", setReports],
+      work: ["plannedWorks", "work", setPlannedWorks],
+      equipment: ["newEquipmentProjects", "newEquipment", setNewEquipmentProjects],
+    };
+    const [collectionName, destination, updateRows] = targets[kind];
+    const snapshot = await getDoc(doc(db, collectionName, id));
+    if (!snapshot.exists()) throw new Error("関連記録が見つかりません。");
+    const row = { ...snapshot.data(), id: snapshot.id };
+    if (kind === "report") return openHistoryReport(row);
+    updateRows(rows => rows.some(item => item.id === id) ? rows : [row, ...rows]);
+    setTaskLinkedRecord({ destination, id });
+    setPage(destination);
+    window.scrollTo(0, 0);
+  }
+
+  function taskLinkedRecordFilter(destination, rows) {
+    return taskLinkedRecord?.destination === destination
+      ? rows.filter(row => row.id === taskLinkedRecord.id) : rows;
+  }
+
+  function taskLinkedRecordBanner(destination) {
+    if (taskLinkedRecord?.destination !== destination) return null;
+    return <button type="button" onClick={() => setTaskLinkedRecord(null)}>すべての記録を表示</button>;
   }
 
   async function loadReports() {
@@ -13652,7 +13681,8 @@ function renderHome() {
         )}
 
         <div style={{ display: "grid", gap: "18px" }}>
-          {plannedWorks.map((row) => (
+          {taskLinkedRecordBanner("work")}
+          {taskLinkedRecordFilter("work", plannedWorks).map((row) => (
             <div key={row.id} className="tableWrap" style={{ padding: "24px" }}>
               <div style={{ display: "flex", justifyContent: "space-between", gap: "14px", flexWrap: "wrap", alignItems: "flex-start" }}>
                 <div style={{ minWidth: 0, flex: "1 1 420px" }}>
@@ -16795,7 +16825,8 @@ Requirements:
         )}
 
         <div className="miyamaNewEquipmentProjects">
-          {newEquipmentProjects.map((project) => {
+          {taskLinkedRecordBanner("newEquipment")}
+          {taskLinkedRecordFilter("newEquipment", newEquipmentProjects).map((project) => {
             const progress = progressForProject(project);
             return (
               <article className="miyamaNewEquipmentProject" key={project.id}>
@@ -17058,6 +17089,8 @@ Requirements:
                 </span>
 
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                  <label><input type="checkbox" checked={u.canManageTasks === true} disabled={u.authOnly}
+                    onChange={event => updateSystemUserProfile(u.id, { canManageTasks: event.target.checked })} /> 業務管理権限</label>
                   <button
                     type="button"
                     className="primaryButton"
@@ -17461,6 +17494,12 @@ Requirements:
 
   function renderCurrentPage() {
     if (page === "home") return renderHome();
+    if (page === "serviceTasks") return userProfile?.active === true
+      ? <ServiceTasks user={currentUser} openLink={openTaskLinkedRecord}
+          machines={[...new Set([...equipmentNames, ...EQUIPMENT_CATALOG.flatMap(({ group, line, equipment }) =>
+            [equipmentLabel(equipmentKey(group, line)), equipmentLabel(equipmentKey(group, line, equipment))])])]
+            .sort((a, b) => a.localeCompare(b, "ja", { numeric: true }))} />
+      : renderHome();
     if (page === "ai") return renderMiyamaAi();
     if (page === "shiftHandover") return userProfile?.active === true ? (
       <ShiftHandover reports={reports} writable={canWriteReports}
@@ -17544,6 +17583,7 @@ Requirements:
     { key: "home", label: topMenuLabels.home, icon: <Home size={16} /> },
     { key: "calendar", label: topMenuLabels.calendar, icon: <CalendarDays size={16} /> },
     ...(userProfile?.active === true ? [{ key: "shiftHandover", label: "交替勤務の引継ぎ", icon: <ClipboardCheck size={16} /> }] : []),
+    ...(userProfile?.active === true ? [{ key: "serviceTasks", label: "業務管理", icon: <ClipboardCheck size={16} /> }] : []),
     { key: "equipmentCards", label: appLanguage === "en" ? "Equipment History" : "設備カルテ", icon: <Factory size={16} /> },
     { key: "report", label: topMenuLabels.report, icon: <FileText size={16} /> },
     { key: "approvedReports", label: appLanguage === "en" ? "Approved Maintenance Reports" : "保全報告書承認済み", icon: <FileText size={16} /> },
@@ -17560,8 +17600,8 @@ Requirements:
 
 const mobilePageLabel = { ja: "ページを選択", en: "Select page", es: "Seleccionar página", th: "เลือกหน้า" }[appLanguage] || "ページを選択";
 const mobilePageValue = menuItems.some(item => item.key === page) ? page : "";
-const showGlobalSearch = !["home", "miyamaAi", "spare", "maintenance"].includes(page);
-const showReportControls = !["analytics", "equipmentCards", "approvedReports", "maintenance"].includes(page);
+const showGlobalSearch = !["home", "miyamaAi", "spare", "maintenance", "serviceTasks"].includes(page);
+const showReportControls = !["analytics", "equipmentCards", "approvedReports", "maintenance", "serviceTasks"].includes(page);
 const showReportErrors = showReportControls && Boolean(reportReadError || reportLinkError);
 const pageGuide = !["spare", "maintenance"].includes(page) ? renderPageGuide() : null;
 const showPageTools = showGlobalSearch || pageGuide || (showReportControls && reportHasMore && !showReportErrors);

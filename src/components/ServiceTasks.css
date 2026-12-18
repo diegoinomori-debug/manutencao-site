@@ -1,0 +1,29 @@
+.serviceTasks { display:grid; gap:14px; color:#17263a; }
+.serviceTasksHeader, .serviceTasksActions, .serviceTasksViews { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.serviceTasksHeader { justify-content:space-between; }
+.serviceTasks h2,.serviceTasks h3 { margin:0; }
+.serviceTasksQueues,.serviceTasksFilters,.serviceTasksForm { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr)); }
+.serviceTasks button { min-height:44px; border:1px solid #c7d5e6; border-radius:9px; padding:8px 12px; background:#fff; color:#17365d; cursor:pointer; }
+.serviceTasks button[aria-pressed="true"] { background:#e5efff; border-color:#2c60b3; }
+.serviceTasks button:disabled { opacity:.55; cursor:default; }
+.serviceTasksQueues button { display:flex; justify-content:space-between; align-items:center; gap:6px; }
+.serviceTasks label { display:grid; gap:4px; min-width:0; }
+.serviceTasksFilters { align-items:end; }
+.serviceTasks input,.serviceTasks select,.serviceTasks textarea { width:100%; min-width:0; }
+.serviceTasksList { display:grid; gap:7px; }
+.serviceTasksRow { display:grid; grid-template-columns:65px minmax(130px,1.5fr) minmax(75px,1fr) 100px minmax(85px,1fr) minmax(110px,1.3fr) 100px; align-items:start; gap:10px; text-align:left; overflow-wrap:anywhere; }
+.serviceTasksRow small { display:block; color:#475569; }
+.serviceTasksPriority { padding:3px 7px; background:#e7effa; border-radius:6px; justify-self:start; }
+.serviceTasksPriority.priority-0 { color:#a41e21; background:#fde6e6; }
+.serviceTasksPriority.priority-1 { color:#784600; background:#fff1cf; }
+.serviceTasksEditor,.serviceTasksPreview { border:1px solid #d3dfed; border-radius:12px; padding:14px; background:#fff; }
+.serviceTasksEditor { display:grid; gap:12px; }
+.serviceTasksEditor pre,.serviceTasksPreview p { white-space:pre-wrap; overflow-wrap:anywhere; }
+.serviceTasksWide { grid-column:1/-1; }
+.serviceTasksCollaborators label { display:flex; align-items:center; gap:6px; }
+.serviceTasksCollaborators input { width:auto; }
+.serviceTasksMessage { margin:0; padding:8px 12px; background:#eaf1fb; }
+@media(max-width:850px) {
+  .serviceTasksRow { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .serviceTasksRow > :nth-child(2) { grid-column:2; }
+}
