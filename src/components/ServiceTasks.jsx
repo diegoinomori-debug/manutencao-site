@@ -28,6 +28,7 @@ export default function ServiceTasks({ user, machines, openLink }) {
   const [preview, setPreview] = useState([]);
   const [previewPage, setPreviewPage] = useState(0);
   const [duplicateCheck, setDuplicateCheck] = useState(null);
+  const previewLoad = useRef(0);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
@@ -140,12 +141,30 @@ export default function ServiceTasks({ user, machines, openLink }) {
       setMessage("5 MB 以下の Excel ファイルを選んでください。");
       return;
     }
+    const loadId = ++previewLoad.current;
     try {
-      setPreview(readTaskSheet(await file.arrayBuffer(), file.name));
+      const bytes = await file.arrayBuffer();
+      if (loadId !== previewLoad.current) return;
+      setPreview(readTaskSheet(bytes, file.name));
       setPreviewPage(0);
       setDuplicateCheck(null);
       setMessage("プレビューのみです。登録する行は内容を確認して個別に保存してください。");
-    } catch (error) { setMessage(error.message); }
+    } catch (error) {
+      if (loadId === previewLoad.current) setMessage(error.message);
+    }
+  }
+
+  function removePreviewRows(rowNumber) {
+    previewLoad.current++;
+    const remaining = rowNumber === undefined ? [] : preview.filter(row => row.row !== rowNumber);
+    setPreview(remaining);
+    setPreviewPage(Math.max(0, Math.min(previewPage, Math.ceil(remaining.length / 25) - 1)));
+    setDuplicateCheck(null);
+    if (!draft?.id && draft?.source && (rowNumber === undefined || draft.source.row === rowNumber)) {
+      setDraft(null);
+      setDetail(null);
+    }
+    setMessage(rowNumber === undefined ? "取込プレビューをクリアしました。" : "この行を取込対象から外しました。");
   }
 
   const previewRows = preview.slice(previewPage * 25, previewPage * 25 + 25);
@@ -154,7 +173,9 @@ export default function ServiceTasks({ user, machines, openLink }) {
     const abort = new AbortController();
     const names = preview.slice(previewPage * 25, previewPage * 25 + 25).map(row => row.name.slice(0, 240));
     request({ action: "duplicates", names }, abort.signal)
-      .then(result => setDuplicateCheck({ ...result, page: previewPage }))
+      .then(result => {
+        if (!abort.signal.aborted) setDuplicateCheck({ ...result, page: previewPage });
+      })
       .catch(error => { if (!abort.signal.aborted) setMessage(error.message); });
     return () => abort.abort();
   }, [preview, previewPage, manager, request]);
@@ -267,7 +288,10 @@ export default function ServiceTasks({ user, machines, openLink }) {
       <summary>Excel取込プレビュー</summary>
       <label>やることまとめ.xlsx<input type="file" accept=".xlsx,.xlsm" onChange={loadPreview} /></label>
       {preview.length > 0 && <>
-        <p>{preview.length}行 ／ {previewPage + 1}ページ</p>
+        <div className="serviceTasksActions">
+          <span>{preview.length}行 ／ {previewPage + 1}ページ</span>
+          <button type="button" disabled={busy} onClick={() => removePreviewRows()}>プレビューをクリア</button>
+        </div>
         {duplicateCheck?.page !== previewPage && <p>登録済み候補を確認中…</p>}
         {duplicateCheck?.page === previewPage && duplicateCheck.incomplete && <p>候補が多いため、登録済みの業務も確認してください。</p>}
         <div className="serviceTasksList">{previewRows.map(row => {
@@ -279,11 +303,14 @@ export default function ServiceTasks({ user, machines, openLink }) {
             <p>担当者 {row.assignee || "—"} ／ 予定 {row.cells[5] || "—"} {row.cells[6]} ／ 実績 {row.cells[7] || "—"}</p>
             {row.notes && <p>{row.notes}</p>}
             <p>{[...row.issues, row.assignee && !assignee && "担当者を要確認", possible && "重複候補"].filter(Boolean).join(" ／ ")}</p>
-            <button type="button" disabled={busy || duplicateCheck?.page !== previewPage} onClick={() => {
-              setDetail(null);
-              setDraft({ ...blank, name: row.name, due: row.due, assignee, note: row.notes, source: row });
-              setMessage("取込内容を確認して保存してください。");
-            }}>内容を確認して登録</button>
+            <div className="serviceTasksActions">
+              <button type="button" disabled={busy || duplicateCheck?.page !== previewPage} onClick={() => {
+                setDetail(null);
+                setDraft({ ...blank, name: row.name, due: row.due, assignee, note: row.notes, source: row });
+                setMessage("取込内容を確認して保存してください。");
+              }}>内容を確認して登録</button>
+              <button type="button" disabled={busy} onClick={() => removePreviewRows(row.row)}>取込対象から外す</button>
+            </div>
           </article>;
         })}</div>
         <div className="serviceTasksActions">
