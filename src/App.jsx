@@ -5398,8 +5398,16 @@ function MaintenanceApp({ currentUser, userProfile }) {
   const [maintenanceTypeFilter, setMaintenanceTypeFilter] = useState("全て");
   const [maintenanceEquipmentFilter, setMaintenanceEquipmentFilter] = useState("全て");
   const [newMaintenanceId, setNewMaintenanceId] = useState(null);
+  const [calendarMaintenanceId, setCalendarMaintenanceId] = useState(null);
   const [creatingMaintenance, setCreatingMaintenance] = useState(false);
   const newMaintenanceRef = useRef(null);
+  const linkedMaintenanceRef = useRef(null);
+  useEffect(() => {
+    if (page === "maintenance" && calendarMaintenanceId) {
+      linkedMaintenanceRef.current?.focus({ preventScroll: true });
+      linkedMaintenanceRef.current?.scrollIntoView({ block: "start" });
+    }
+  }, [page, calendarMaintenanceId]);
   useEffect(() => {
     if (!newMaintenanceId) return;
     newMaintenanceRef.current?.focus({ preventScroll: true });
@@ -7232,7 +7240,10 @@ function MaintenanceApp({ currentUser, userProfile }) {
         page: "maintenance",
         date: part.nextDate,
         time: "",
-        title: `${part.maintenanceType || "定期保全"}：${part.equipment || part.lineName || part.partName || "設備名なし"}`,
+        title: `${part.maintenanceType || "定期保全"}：${[
+          part.equipment || part.lineName || "設備名なし",
+          part.sectionName || part.equipment2Name || part.partName,
+        ].filter(Boolean).join(" / ")}`,
         detail: [
           part.equipment2Name ? `装置：${part.equipment2Name}` : "",
           part.sectionName ? `部位：${part.sectionName}` : "",
@@ -9953,7 +9964,8 @@ function renderHome() {
     const soon7 = maintenanceRows.filter((r) => r.daysLeft !== "" && r.daysLeft >= 0 && r.daysLeft <= 7).length;
     const soon30 = maintenanceRows.filter((r) => r.daysLeft !== "" && r.daysLeft > 7 && r.daysLeft <= 30).length;
     const newRow = maintenanceRows.find(row => row.id === newMaintenanceId);
-    const groups = groupMaintenanceRows(filteredMaintenanceRows.filter(row => row.id !== newMaintenanceId), row => ({
+    const linkedRow = maintenanceRows.find(row => row.id === calendarMaintenanceId && row.id !== newMaintenanceId);
+    const groups = groupMaintenanceRows(filteredMaintenanceRows.filter(row => row.id !== newMaintenanceId && row.id !== linkedRow?.id), row => ({
       line: cleanEquipmentName(row.lineName || ""),
       equipment: cleanEquipmentName(row.equipment || row.equipment2Name || row.lineName || ""),
     }), row => normalizeMaintenanceDateInput(row.lastDate), todayText());
@@ -10236,6 +10248,17 @@ function renderHome() {
               </div>
 
               <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", marginTop: "16px" }}>
+                {row.nextDate && <button type="button" className="primaryButton" onClick={() => {
+                  const date = parseLocalDate(row.nextDate);
+                  if (!date) return;
+                  setCalendarMonth(date);
+                  setSelectedDate(row.nextDate);
+                  setCalendarCategoryFilter("定期保全");
+                  setCalendarOwnerFilter("");
+                  setCalendarMaintenanceId(null);
+                  setPage("calendar");
+                  window.scrollTo(0, 0);
+                }}>📅 {english ? "View next date in calendar" : "次回実施日をカレンダーで見る"}</button>}
                 <button className="primaryButton" disabled={!canWriteReports || completingMaintenance[row.id]}
                   onClick={() => completeMaintenanceRow(row)}>✅ {actionLabels(row.maintenanceType)[1]}</button>
                 <button className="primaryButton" disabled={!canWriteReports || completingMaintenance[row.id]}
@@ -10328,7 +10351,16 @@ function renderHome() {
             {renderMaintenanceEditor(newRow)}
           </section>
         )}
-        {!newRow && maintenanceRows.length > 0 && groups.length === 0 && <p>検索条件に一致する定期保全がありません。</p>}
+        {linkedRow && (
+          <section ref={linkedMaintenanceRef} tabIndex={-1} style={{ scrollMarginTop: "16px" }}>
+            <div className="header">
+              <h3>{english ? "Maintenance linked from calendar" : "カレンダーの関連定期保全"}</h3>
+              <button type="button" className="primaryButton" onClick={() => setCalendarMaintenanceId(null)}>{english ? "Back to list" : "一覧に戻る"}</button>
+            </div>
+            {renderMaintenanceEditor(linkedRow)}
+          </section>
+        )}
+        {!newRow && !linkedRow && maintenanceRows.length > 0 && groups.length === 0 && <p>検索条件に一致する定期保全がありません。</p>}
         <div style={{ display: "grid", gap: "12px", minWidth: 0 }}>
           {groups.map(group => (
             <details key={group.key} className="tableWrap" style={{ minWidth: 0, overflowWrap: "anywhere" }}>
@@ -12171,6 +12203,9 @@ function renderHome() {
                     <button className="primaryButton" onClick={() => {
                       if (event.sourceType === "partDelivery") {
                         setDashboardQueue(""); setSpareSearch(event.partSearch || "");
+                      }
+                      if (event.sourceType === "parts" && event.page === "maintenance") {
+                        setCalendarMaintenanceId(event.sourceId);
                       }
                       setPage(event.page);
                     }}>
