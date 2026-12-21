@@ -7319,6 +7319,26 @@ function MaintenanceApp({ currentUser, userProfile }) {
         deletable: false,
       }));
 
+    const completedMaintenanceEvents = maintenanceRows
+      .filter(part => normalizeDateOnly(part.lastDate))
+      .map(part => {
+        const machine = part.equipment || part.lineName || "設備名なし";
+        const component = part.sectionName || part.equipment2Name || part.partName;
+        return {
+          id: `maintenance-done-${part.id}-${normalizeDateOnly(part.lastDate)}`,
+          sourceId: part.id,
+          sourceType: "parts",
+          page: "maintenance",
+          date: normalizeDateOnly(part.lastDate),
+          title: `${appLanguage === "en" ? "Completed" : "実施済み"}：${[machine, component, part.maintenanceType].filter(Boolean).join(" / ")}`,
+          detail: part.maintenanceDetail || "",
+          owner: part.lastMaintenanceActorName || "",
+          importance: "通常",
+          category: "定期保全",
+          deletable: false,
+        };
+      });
+
     const { manualEvents, plannedWorkEvents } = buildPlannedWorkCalendar(calendarEvents, plannedWorks);
     const relatedEvents = [
       ...(visibleCalendarRelated?.tasks || []).map(task => ({
@@ -7348,6 +7368,7 @@ function MaintenanceApp({ currentUser, userProfile }) {
       ...buildPartDeliveryEvents(parts, appLanguage),
       ...reportEvents,
       ...maintenanceEvents,
+      ...completedMaintenanceEvents,
       ...plannedWorkEvents,
       ...relatedEvents,
     ].sort((a, b) => `${a.date || ""}${a.time || ""}`.localeCompare(`${b.date || ""}${b.time || ""}`));
@@ -10378,6 +10399,9 @@ function renderHome() {
                   if (row.id === newMaintenanceId) setNewMaintenanceId(null);
                 }}>🗑 {english ? "Exclude from periodic maintenance" : "定期保全対象から除外"}</button>
               </div>
+              {normalizeDateOnly(row.lastDate) && <button type="button" className="primaryButton" onClick={() => openCalendarDate(row.lastDate, "定期保全")}>
+                📅 {english ? "View completed maintenance in calendar" : "実施日をカレンダーで見る"}
+              </button>}
               {row.lastMaintenanceActorName && <p>
                 {english ? "Last performed by" : "前回実施者"} {row.lastMaintenanceActorName}
               </p>}
