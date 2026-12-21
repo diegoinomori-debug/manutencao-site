@@ -2,6 +2,8 @@ import { buildPlannedWorkCalendar } from "./utils/plannedWorkCalendar";
 import { calculateReport } from "./utils/reportCalculations";
 import { writeReportWorkbook } from "./utils/reportWorkbook";
 import { groupMaintenanceRows } from "./utils/maintenanceGroups";
+import { recordMaintenanceCompletion } from "./utils/maintenanceCompletion";
+import MaintenanceHistory from "./components/MaintenanceHistory";
 import { toLocalDateText, parseLocalDate, normalizeDateTime, normalizeDateOnly, reportPeriodDate, equipmentHistoryDate } from "./utils/reportDates";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 // V14: 日本語IME対応、設備選択、日付入力補正、次回実施日・残り日数の即時計算を安定化。
@@ -5124,6 +5126,8 @@ function MaintenanceApp({ currentUser, userProfile }) {
 
   const [parts, setParts] = useState([]);
   const maintenanceSaveQueue = useRef(new Map());
+  const maintenanceCompletionLocks = useRef(new Set());
+  const [completingMaintenance, setCompletingMaintenance] = useState({});
   const maintenanceSavedRows = useRef(new Map());
   const reportSaveInFlight = useRef(false);
   const dailyProductionRowsRef = useRef(null);
@@ -6326,7 +6330,7 @@ function MaintenanceApp({ currentUser, userProfile }) {
       item.id === id ? { ...item, [field]: value } : item));
   }
 
-  async function updateMaintenanceSchedule(row, changes = {}) {
+  async function updateMaintenanceSchedule(row, changes = {}, actor = null) {
     if (!canWriteReports) return;
     const previous = maintenanceSaveQueue.current.get(row.id) || Promise.resolve();
     const operation = previous.catch(() => {}).then(async () => {
@@ -6337,17 +6341,28 @@ function MaintenanceApp({ currentUser, userProfile }) {
       }
       const latest = maintenanceSavedRows.current.get(row.id)
         || parts.find(item => item.id === row.id) || row;
-      const updated = { ...latest, ...changes };
-      updated.lastDate = normalizeMaintenanceDateInput(updated.lastDate);
-      updated.maintenanceMode = normalizeMaintenanceMode(updated.maintenanceMode, updated);
-      const smart = calculateSmartMaintenanceByDailyProduction(updated, dailyProductionRowsRef.current || dailyProductions);
-      const patch = { ...changes, lastDate: updated.lastDate,
-        maintenanceMode: updated.maintenanceMode, nextDate: smart.nextDate || "",
-        dateNextDate: smart.dateNextDate || "", productionNextDate: smart.productionNextDate || "",
-        daysLeft: smart.daysLeft, status: smart.status };
-      await updateDoc(doc(db, "parts", row.id), patch);
-      maintenanceSavedRows.current.set(row.id, { ...latest, ...patch });
-      setParts(current => current.map(item => item.id === row.id ? { ...item, ...patch } : item));
+      const schedulePatch = (saved, edits) => {
+        const updated = { ...saved, ...edits };
+        const lastDate = normalizeMaintenanceDateInput(updated.lastDate);
+        const maintenanceMode = normalizeMaintenanceMode(updated.maintenanceMode, updated);
+        const smart = calculateSmartMaintenanceByDailyProduction(
+          { ...updated, lastDate, maintenanceMode }, dailyProductionRowsRef.current || dailyProductions);
+        return { ...edits, lastDate, maintenanceMode, nextDate: smart.nextDate || "",
+          dateNextDate: smart.dateNextDate || "", productionNextDate: smart.productionNextDate || "",
+          daysLeft: smart.daysLeft, status: smart.status };
+      };
+      let saved;
+      let visiblePatch;
+      if (actor) {
+        saved = await recordMaintenanceCompletion(db, row, actor, schedulePatch);
+        visiblePatch = saved;
+      } else {
+        visiblePatch = schedulePatch(latest, changes);
+        await updateDoc(doc(db, "parts", row.id), visiblePatch);
+        saved = { ...latest, ...visiblePatch };
+      }
+      maintenanceSavedRows.current.set(row.id, { ...saved, id: row.id });
+      setParts(current => current.map(item => item.id === row.id ? { ...item, ...visiblePatch } : item));
     });
     maintenanceSaveQueue.current.set(row.id, operation);
     try { await operation; }
@@ -6358,8 +6373,14 @@ function MaintenanceApp({ currentUser, userProfile }) {
   }
 
   async function saveMaintenanceSchedule(row) {
-    await updateMaintenanceSchedule(row);
-    alert("保存しました。");
+    if (!canWriteReports) return;
+    try {
+      await updateMaintenanceSchedule(row);
+      alert(appLanguage === "en" ? "Saved." : "保存しました。");
+    } catch (error) {
+      console.error("Maintenance save failed:", error);
+      alert(appLanguage === "en" ? "Could not save the maintenance schedule." : "定期保全の予定を保存できませんでした。");
+    }
   }
 
   async function removeItem(collectionName, id) {
@@ -9895,12 +9916,39 @@ function renderHome() {
   };
 
   async function completeMaintenanceRow(row) {
-    await updateMaintenanceSchedule(row, { lastDate: todayText(), result: "OK" });
-    alert("実施完了にしました。前回実施日と次回実施日を更新しました。");
+    if (!canWriteReports || maintenanceCompletionLocks.current.has(row.id)) return;
+    const english = appLanguage === "en";
+    maintenanceCompletionLocks.current.add(row.id);
+    setCompletingMaintenance(current => ({ ...current, [row.id]: true }));
+    try {
+      await updateMaintenanceSchedule(row, {}, {
+        uid: currentUser.uid,
+        name: userProfile?.name || currentUser.email || currentUser.uid,
+      });
+      alert(english ? "Execution recorded and schedule updated." : "実施履歴を登録し、実施日と次回予定を更新しました。");
+    } catch (error) {
+      console.error("Maintenance completion failed:", error);
+      if (error.message === "maintenance-already-updated") {
+        await loadParts().catch(() => {});
+        alert(english ? "This item was already updated. Check its history." : "すでに更新されています。実施履歴を確認してください。");
+      } else {
+        alert(english ? "Could not record the execution." : "実施完了を登録できませんでした。");
+      }
+    } finally {
+      maintenanceCompletionLocks.current.delete(row.id);
+      setCompletingMaintenance(current => ({ ...current, [row.id]: false }));
+    }
   }
 
   function renderMaintenance() {
-    const typeOptions = ["全て", "交換", "点検", "給油", "清掃", "調整", "校正", "修理"];
+    const english = appLanguage === "en";
+    const typeOptions = ["全て", "交換", "点検", "給油", "清掃", "調整", "校正", "修理", "その他"];
+    const actionNames = english
+      ? { 点検: ["Inspection details", "Complete inspection"], 交換: ["Replacement details", "Complete replacement"],
+          給油: ["Lubrication details", "Complete lubrication"], 清掃: ["Cleaning details", "Complete cleaning"] }
+      : { 点検: ["点検内容", "点検完了"], 交換: ["交換内容", "交換完了"],
+          給油: ["給油内容", "給油完了"], 清掃: ["清掃内容", "清掃完了"] };
+    const actionLabels = type => actionNames[type] || (english ? ["Work details", "Complete work"] : ["作業内容", "作業完了"]);
     const over = maintenanceRows.filter((r) => r.status === "交換超過").length;
     const soon7 = maintenanceRows.filter((r) => r.daysLeft !== "" && r.daysLeft >= 0 && r.daysLeft <= 7).length;
     const soon30 = maintenanceRows.filter((r) => r.daysLeft !== "" && r.daysLeft > 7 && r.daysLeft <= 30).length;
@@ -10031,7 +10079,7 @@ function renderHome() {
                     </div>
                   </>
                 ) : (
-                  <div className="reportSummaryItem"><span>📅 {appLanguage === "en" ? "Maintenance Interval (Days)" : "保全周期（日）"}</span><strong>{row.cycle ? `${Number(row.cycle || 0).toLocaleString()}${appLanguage === "en" ? " days" : "日"}` : (appLanguage === "en" ? "Not entered" : "未入力")}</strong></div>
+                  <div className="reportSummaryItem"><span>📅 {english ? "Execution interval (days)" : "実施周期（日）"}</span><strong>{row.cycle ? `${Number(row.cycle || 0).toLocaleString()}${english ? " days" : "日"}` : (english ? "Not entered" : "未入力")}</strong></div>
                 )}
               </div>
 
@@ -10042,7 +10090,7 @@ function renderHome() {
                     <option value="定量保全">{appLanguage === "en" ? "Production-Based Maintenance" : "定量保全（生産数）"}</option>
                   </select>
                 </label>
-                <label>🔧 {appLanguage === "en" ? "Maintenance Type" : "保全種類"}
+                <label>🔧 {english ? "Maintenance type" : "保全種別"}
                   <select value={row.maintenanceType || "交換"} onChange={(e) => updateField("parts", row.id, "maintenanceType", e.target.value)}>
                     {typeOptions.filter((type) => type !== "全て").map((type) => <option key={type} value={type}>{translateMiyamaText(type, appLanguage)}</option>)}
                   </select>
@@ -10093,7 +10141,7 @@ function renderHome() {
                     <label>📊 {appLanguage === "en" ? "Daily Average Production" : "1日平均生産数"}<input className="readOnlyCalc" value={row.dailyAverageProduction ? `${Number(row.dailyAverageProduction || 0).toLocaleString()} ${appLanguage === "en" ? "pcs/day" : "個/日"}` : (appLanguage === "en" ? "Production DB not registered" : "生産数DB未登録")} readOnly /><small style={{color:"#64748b",fontWeight:700}}>{appLanguage === "en" ? "Automatically calculated from the Production DB" : "生産数DBから自動計算"}</small></label>
                   </>
                 ) : (
-                  <label>📅 {appLanguage === "en" ? "Maintenance Interval (Days)" : "保全周期（日）"}<input type="number" min="1" value={row.cycle || ""} onChange={(e) => updateMaintenanceSchedule(row, { cycle: e.target.value ? Number(e.target.value) : "" })} placeholder={appLanguage === "en" ? "Example: 30" : "例：30"} /><small style={{color:"#64748b",fontWeight:700}}>{appLanguage === "en" ? "How often should this maintenance be performed?" : "何日ごとに実施しますか？"}</small></label>
+                  <label>📅 {english ? "Execution interval (days)" : "実施周期（日）"}<input type="number" min="1" value={row.cycle || ""} onChange={(e) => updateMaintenanceSchedule(row, { cycle: e.target.value ? Number(e.target.value) : "" })} placeholder={english ? "Example: 30" : "例：30"} /><small style={{color:"#64748b",fontWeight:700}}>{english ? "How often should this maintenance be performed?" : "何日ごとに実施しますか？"}</small></label>
                 )}
 
                 {(row.maintenanceType || "交換") === "交換" && <label>
@@ -10129,7 +10177,7 @@ function renderHome() {
                   )}
                 </label>
                 <label>🧮 {appLanguage === "th" ? "วันที่ดำเนินการครั้งถัดไป" : appLanguage === "es" ? "Próxima fecha" : appLanguage === "en" ? "Next Due Date" : "次回実施日"}<input className="readOnlyCalc" value={row.nextDate || ""} readOnly /></label>
-                <label>⏳ {appLanguage === "th" ? "จำนวนวันที่เหลือ" : appLanguage === "es" ? "Días restantes" : appLanguage === "en" ? "Days Left" : "残り日数"}
+                <label>⏳ {appLanguage === "th" ? "จำนวนวันที่เหลือ" : appLanguage === "es" ? "Días restantes" : english ? "Days until next execution" : "次回実施までの日数"}
                   <input
                     className="readOnlyCalc"
                     value={
@@ -10162,12 +10210,12 @@ function renderHome() {
               </div>
 
               <div style={{ marginTop: "12px" }}>
-                <label style={{ fontWeight: "700" }}>📝 {appLanguage === "en" ? "Memo" : "メモ"}
+                <label style={{ fontWeight: "700" }}>📝 {actionLabels(row.maintenanceType)[0]}
                   {appLanguage !== "ja" ? (
                     <TranslatedReadOnlyTextarea
                       language={appLanguage}
                       style={{ minHeight: "90px", fontSize: "16px" }}
-                      value={row.note || row.maintenanceDetail || ""}
+                      value={row.maintenanceDetail ?? row.note ?? ""}
                       placeholder={
                         appLanguage === "th"
                           ? "เหตุผลในการเปลี่ยน ข้อควรระวัง หรือบันทึกหน้างาน"
@@ -10179,25 +10227,28 @@ function renderHome() {
                   ) : (
                     <ImeSafeTextarea
                       style={{ minHeight: "90px", fontSize: "16px" }}
-                      value={row.note || row.maintenanceDetail || ""}
-                      onCommit={async (value) => {
-                        await updateField("parts", row.id, "note", value);
-                        await updateField("parts", row.id, "maintenanceDetail", value);
-                      }}
-                      placeholder="交換理由・注意点・現場メモなど（日本語入力対応）"
+                      value={row.maintenanceDetail ?? row.note ?? ""}
+                      onCommit={value => updateField("parts", row.id, "maintenanceDetail", value)}
+                      placeholder="作業の手順・確認基準・注意点を入力"
                     />
                   )}
                 </label>
               </div>
 
               <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", marginTop: "16px" }}>
-                <button className="primaryButton" onClick={() => completeMaintenanceRow(row)}>✅ {appLanguage === "en" ? "Completed" : "交換完了"}</button>
-                <button className="primaryButton" onClick={() => saveMaintenanceSchedule(row)}>💾 {appLanguage === "en" ? "Save / Confirm" : "保存確認"}</button>
-                <button className="deleteButton" onClick={async () => {
+                <button className="primaryButton" disabled={!canWriteReports || completingMaintenance[row.id]}
+                  onClick={() => completeMaintenanceRow(row)}>✅ {actionLabels(row.maintenanceType)[1]}</button>
+                <button className="primaryButton" disabled={!canWriteReports || completingMaintenance[row.id]}
+                  onClick={() => saveMaintenanceSchedule(row)}>💾 {english ? "Save" : "保存"}</button>
+                <button className="deleteButton" disabled={!canWriteReports || completingMaintenance[row.id]} onClick={async () => {
                   await updateField("parts", row.id, "isMaintenanceTarget", false);
                   if (row.id === newMaintenanceId) setNewMaintenanceId(null);
-                }}>🗑 {appLanguage === "en" ? "Remove from Maintenance" : "定期保全から外す"}</button>
+                }}>🗑 {english ? "Exclude from periodic maintenance" : "定期保全対象から除外"}</button>
               </div>
+              {row.lastMaintenanceActorName && <p>
+                {english ? "Last performed by" : "前回実施者"} {row.lastMaintenanceActorName}
+              </p>}
+              <MaintenanceHistory key={row.id} partId={row.id} completionId={row.lastMaintenanceCompletionId} english={english} />
             </div>
     );
 
@@ -10249,7 +10300,7 @@ function renderHome() {
               <option value="urgent">緊急順</option>
               <option value="az">ABC / あいうえお順</option>
               <option value="equipment">設備名順</option>
-              <option value="type">保全種類順</option>
+              <option value="type">{english ? "By maintenance type" : "保全種別順"}</option>
               <option value="owner">担当者順</option>
             </select>
           </div>
@@ -10351,7 +10402,7 @@ function renderHome() {
           <p>
             保全方式で計算ルールを切り替えます。定期保全は日数、定量保全は生産数で次回実施日を自動計算します。
             <br />
-            定期保全：前回実施日 + 保全周期（日） ／ 定量保全：前回実施日 + 保全サイクル ÷ 1日平均生産数
+            定期保全：前回実施日 + 実施周期（日） ／ 定量保全：前回実施日 + 保全サイクル ÷ 1日平均生産数
           </p>
         </div>
           {renderGlobalSearchBox()}
