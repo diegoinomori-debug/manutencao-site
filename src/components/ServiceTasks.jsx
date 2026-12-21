@@ -15,7 +15,7 @@ function Options({ values }) {
   return values.map(value => <option key={value}>{value}</option>);
 }
 
-export default function ServiceTasks({ user, machines, openLink }) {
+export default function ServiceTasks({ user, machines, openLink, selectedTaskId, onOpenCalendar }) {
   const [filter, setFilter] = useState(initialFilter);
   const [query, setQuery] = useState({ ...initialFilter, cursor: null, counts: true });
   const [cursorStack, setCursorStack] = useState([]);
@@ -53,6 +53,17 @@ export default function ServiceTasks({ user, machines, openLink }) {
     if (!result.ok) throw new Error(data.error || "通信に失敗しました。");
     return data;
   }, [user]);
+
+  useEffect(() => {
+    if (!selectedTaskId) return;
+    const abort = new AbortController();
+    request({ action: "detail", id: selectedTaskId }, abort.signal).then(result => {
+      if (abort.signal.aborted) return;
+      setDetail(result);
+      setDraft({ ...result.task, reason: "" });
+    }).catch(error => { if (!abort.signal.aborted) setMessage(error.message); });
+    return () => abort.abort();
+  }, [request, selectedTaskId]);
 
   const linkKind = draft?.link?.kind;
   useEffect(() => {
@@ -228,6 +239,10 @@ export default function ServiceTasks({ user, machines, openLink }) {
         </details>
         <label>優先度<select value={draft.priority} disabled={!canEditManagement || busy} onChange={e => setField("priority", e.target.value)}><Options values={TASK_PRIORITIES} /></select></label>
         {input("期限", "due", { type: "date", disabled: !canEditManagement })}
+        {canEditManagement && <label style={{ display: "flex", alignItems: "center" }}>
+          <input type="checkbox" style={{ width: "auto" }} checked={draft.calendarEnabled === true} disabled={busy}
+            onChange={e => setField("calendarEnabled", e.target.checked)} /> 期限をカレンダーに表示
+        </label>}
         <label>状況<select value={draft.status} disabled={!canEditProgress || busy} onChange={e => setField("status", e.target.value)}>
           <Options values={editableStatus ? [...openStatuses, ...(manager && draft.id ? ["中止"] : [])] : [draft.status]} />
         </select></label>
@@ -246,6 +261,8 @@ export default function ServiceTasks({ user, machines, openLink }) {
         </>}
       </div>
       {detail?.task.link && <button type="button" onClick={() => openLink(detail.task.link).catch(error => setMessage(error.message))}>元の記録を開く</button>}
+      {detail?.task.calendarEnabled && detail.task.due && !["完了", "中止"].includes(detail.task.status) &&
+        <button type="button" onClick={() => onOpenCalendar(detail.task.due)}>期限をカレンダーで見る</button>}
       {draft.id && <p>作業完了日 {showDate(draft.completedDate)} ／ 確認日 {showDate(draft.confirmedDate)}</p>}
       {draft.source && <details><summary>取込元 {draft.source.sheet} {draft.source.row}行</summary><p>{draft.source.file}</p><pre>{draft.source.cells.map((cell, i) => String.fromCharCode(65 + i) + "  " + cell).join("\n")}</pre></details>}
       {canEditProgress && <div className="serviceTasksActions">

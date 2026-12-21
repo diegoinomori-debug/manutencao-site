@@ -8,7 +8,7 @@ import "./ShiftHandover.css";
 const dateTime = new Intl.DateTimeFormat("ja-JP", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Tokyo" });
 const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
 
-export default function ShiftHandover({ reports, machines, writable, actor, openMachine }) {
+export default function ShiftHandover({ reports, machines, writable, actor, openMachine, selectedId, openCalendar }) {
   const [editing, setEditing] = useState(null);
   const [open, setOpen] = useState(null);
   const [history, setHistory] = useState(null);
@@ -21,6 +21,14 @@ export default function ShiftHandover({ reports, machines, writable, actor, open
   const [situation, setSituation] = useState("");
   const formRef = useRef(null);
   const lock = useRef(false);
+  const selectedEntry = useRef(null);
+  const selectedIsOpen = Boolean(selectedId && open?.some(item => item.id === selectedId));
+  useEffect(() => {
+    if (selectedIsOpen) {
+      selectedEntry.current?.focus({ preventScroll: true });
+      selectedEntry.current?.scrollIntoView({ block: "center" });
+    }
+  }, [selectedId, selectedIsOpen]);
 
   useEffect(() => {
     const ref = collection(db, handoverCollection);
@@ -74,7 +82,8 @@ export default function ShiftHandover({ reports, machines, writable, actor, open
   const items = (open || []).slice().sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   function entry(item, closed) {
     const closedDate = item.closedAt?.toDate();
-    return <article key={item.id}>
+    return <article key={item.id} ref={!closed && item.id === selectedId ? selectedEntry : undefined}
+      tabIndex={!closed && item.id === selectedId ? -1 : undefined}>
       <h3>{equipmentLabel(item.machine)}</h3>
       <dl>
         <div><dt>状況</dt><dd>{item.situation}</dd></div>
@@ -103,6 +112,7 @@ export default function ShiftHandover({ reports, machines, writable, actor, open
       </form>}
       <div className="shiftHandoverActions">
         {machineButton(item.machine)}
+        {!closed && item.dueDate && openCalendar && <button type="button" onClick={() => openCalendar(item.dueDate)}>カレンダーで対応予定日を見る</button>}
         {!closed && writable && !editing && <button type="button" disabled={busy} onClick={() => setEditing(item)}>編集</button>}
         {!closed && writable && editing?.id !== item.id && <button type="button" disabled={busy} onClick={() => {
           if (window.confirm("この引継ぎ事項を完了にしますか？")) void save(() => closeHandover(db, item.id, actor), "引継ぎ事項を完了しました。");

@@ -65,6 +65,24 @@ async function list(collection, input) {
   };
 }
 
+async function calendarTasks(collection, input) {
+  const start = day(input.start);
+  const end = day(input.end);
+  if (!start || !end || end < start || Date.parse(end) - Date.parse(start) > 31 * 86400000) {
+    invalid("カレンダーの期間を確認してください。");
+  }
+  let query = collection.where("facets", "array-contains", taskFacet({ view: "calendar" }))
+    .where("dueKey", ">=", start).where("dueKey", "<=", end)
+    .orderBy("dueKey").orderBy(FieldPath.documentId());
+  if (input.cursor) query = query.startAfter(day(input.cursor.value), docId(input.cursor.id));
+  const snapshot = await query.limit(PAGE_SIZE).select("name", "machine", "due", "assigneeName", "priority").get();
+  const last = snapshot.docs.at(-1);
+  return {
+    rows: snapshot.docs.map(row => ({ id: row.id, ...row.data() })),
+    cursor: snapshot.size === PAGE_SIZE ? { value: last.get("due"), id: last.id } : null,
+  };
+}
+
 function updateProgress(task, input) {
   const status = select(input.status, TASK_STATUSES.slice(0, 3), "状況を確認してください。");
   const nextAction = text(input.nextAction, 600);
@@ -146,6 +164,7 @@ async function mutate(collection, access, action, input, manager) {
       const link = await taskLink(tx, db, input.link);
       task = {
         ...old, ...people, name, titleKey: taskTitleKey(name), due, link,
+        calendarEnabled: (input.calendarEnabled ?? old?.calendarEnabled) === true,
         machine: text(input.machine, 240),
         priority: select(input.priority, TASK_PRIORITIES, "優先度を選んでください。"),
         ...(old ? {} : { createdAt: now, createdBy: actor, source, completedDate: "", confirmedDate: "" }),
@@ -190,6 +209,7 @@ export default endpoint(["POST"], async (req, res) => {
   const collection = adminDb.collection("serviceTasks");
   const manager = profile.readOnly !== true && (profile.canManageTasks === true || profile.role === "admin" || profile.isAdmin === true);
   if (input.action === "list") return res.status(200).json(await list(collection, input));
+  if (input.action === "calendar") return res.status(200).json(await calendarTasks(collection, input));
   if (input.action === "people") {
     const snapshot = await adminDb.collection("users").where("active", "==", true).select("name").get();
     return res.status(200).json({ people: snapshot.docs.map(doc => ({ uid: doc.id, name: doc.get("name") || doc.id })), manager });

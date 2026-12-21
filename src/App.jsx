@@ -5473,6 +5473,9 @@ function MaintenanceApp({ currentUser, userProfile }) {
   const [newPlannedWork, setNewPlannedWork] = useState(null);
 
   const [calendarMonth, setCalendarMonth] = useState(new Date());
+  const [calendarTaskId, setCalendarTaskId] = useState(null);
+  const [calendarHandoverId, setCalendarHandoverId] = useState(null);
+  const [calendarRelated, setCalendarRelated] = useState(null);
   const [calendarCategoryFilter, setCalendarCategoryFilter] = useState("");
   const [calendarOwnerFilter, setCalendarOwnerFilter] = useState("");
   const [selectedDate, setSelectedDate] = useState(todayText());
@@ -5572,7 +5575,7 @@ function MaintenanceApp({ currentUser, userProfile }) {
   const readDataForPage = useEffectEvent(page => {
     if (["calendar", "ai", "miyamaAi"].includes(page)) loadOnDemand("calendar", loadCalendar);
     if (["work", "calendar", "ai", "miyamaAi"].includes(page)) loadOnDemand("works", loadPlannedWorks);
-    if (page === "newEquipment") loadOnDemand("equipment", loadNewEquipmentProjects);
+    if (page === "newEquipment" || page === "calendar") loadOnDemand("equipment", loadNewEquipmentProjects);
     if (["home", "dailyProduction", "maintenance", "calendar", "ai", "miyamaAi"].includes(page))
       loadOnDemand("dailyProduction", loadDailyProductions);
     if (page === "csvAnalytics" || page === "production") loadOnDemand("productionLogs", loadProductionLogs);
@@ -7060,10 +7063,63 @@ function MaintenanceApp({ currentUser, userProfile }) {
   }
 
   function changeMonth(value) {
-    const newDate = new Date(calendarMonth);
-    newDate.setMonth(newDate.getMonth() + value);
+    const newDate = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + value, 1);
     setCalendarMonth(newDate);
+    setSelectedDate(toLocalDateText(newDate));
   }
+
+  function openCalendarDate(value, category = "") {
+    const date = parseLocalDate(value);
+    if (!date) return;
+    setCalendarMonth(date);
+    setSelectedDate(toLocalDateText(date));
+    setCalendarCategoryFilter(category);
+    setCalendarOwnerFilter("");
+    setCalendarMaintenanceId(null);
+    setPage("calendar");
+    window.scrollTo(0, 0);
+  }
+
+  const calendarYear = calendarMonth.getFullYear();
+  const calendarMonthIndex = calendarMonth.getMonth();
+  const calendarStart = toLocalDateText(new Date(calendarYear, calendarMonthIndex, 1));
+  const calendarEnd = toLocalDateText(new Date(calendarYear, calendarMonthIndex + 1, 0));
+  useEffect(() => {
+    if (page !== "calendar" || userProfile?.active !== true) return;
+    const abort = new AbortController();
+    async function readTasks() {
+      const token = await currentUser.getIdToken();
+      const rows = [];
+      let cursor = null;
+      do {
+        const response = await fetch("/api/tasks", {
+          method: "POST", signal: abort.signal,
+          headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "calendar", start: calendarStart, end: calendarEnd, cursor }),
+        });
+        if (!response.ok) throw new Error("calendar-tasks");
+        const result = await response.json();
+        rows.push(...result.rows);
+        cursor = result.cursor;
+      } while (cursor && rows.length < 100);
+      return { rows, limited: Boolean(cursor) };
+    }
+    const handover = getDocs(query(collection(db, "shiftHandover"),
+      where("dueDate", ">=", calendarStart), where("dueDate", "<=", calendarEnd), limit(100)));
+    Promise.allSettled([readTasks(), handover]).then(([tasks, shifts]) => {
+      if (abort.signal.aborted) return;
+      setCalendarRelated({
+        start: calendarStart,
+        tasks: tasks.status === "fulfilled" ? tasks.value.rows : [],
+        handovers: shifts.status === "fulfilled" ? shifts.value.docs
+          .map(row => ({ ...row.data(), id: row.id })).filter(row => row.status === "open") : [],
+        limited: tasks.value?.limited || shifts.value?.size === 100,
+        failed: tasks.status === "rejected" || shifts.status === "rejected",
+      });
+    });
+    return () => abort.abort();
+  }, [page, calendarStart, calendarEnd, currentUser, userProfile?.active]);
+  const visibleCalendarRelated = calendarRelated?.start === calendarStart ? calendarRelated : null;
 
   const maintenanceRows = useMemo(() => {
     return parts
@@ -7263,6 +7319,28 @@ function MaintenanceApp({ currentUser, userProfile }) {
       }));
 
     const { manualEvents, plannedWorkEvents } = buildPlannedWorkCalendar(calendarEvents, plannedWorks);
+    const relatedEvents = [
+      ...(visibleCalendarRelated?.tasks || []).map(task => ({
+        id: "task-" + task.id, sourceId: task.id, sourceType: "serviceTasks", page: "serviceTasks", date: task.due,
+        title: [task.name, task.machine].filter(Boolean).join(" / "), owner: task.assigneeName,
+        importance: task.priority === "緊急" ? "重要" : "通常", category: "業務管理",
+      })),
+      ...(visibleCalendarRelated?.handovers || []).map(item => ({
+        id: "handover-" + item.id, sourceId: item.id, sourceType: "shiftHandover", page: "shiftHandover", date: item.dueDate,
+        title: equipmentLabel(item.machine) + " / " + item.situation, detail: item.nextAction,
+        owner: item.assignee, category: "交替勤務の引継ぎ",
+      })),
+      ...newEquipmentProjects.filter(project => normalizeDateOnly(project.targetStartDate)).map(project => ({
+        id: "equipment-" + project.id, sourceId: project.id, sourceType: "newEquipmentProjects", page: "newEquipment",
+        date: normalizeDateOnly(project.targetStartDate),
+        title: project.projectName || project.name || project.equipment || "新規設備", category: "新規設備",
+      })),
+      ...[...new Set(dailyProductions.map(row => normalizeDateOnly(row.date))
+        .filter(date => date >= calendarStart && date <= calendarEnd))].map(date => ({
+        id: "production-" + date, sourceType: "dailyProductions", page: "dailyProduction", date,
+        title: appLanguage === "en" ? "Production records" : "生産数の記録", category: "生産数DB",
+      })),
+    ];
 
     return [
       ...manualEvents,
@@ -7270,8 +7348,10 @@ function MaintenanceApp({ currentUser, userProfile }) {
       ...reportEvents,
       ...maintenanceEvents,
       ...plannedWorkEvents,
+      ...relatedEvents,
     ].sort((a, b) => `${a.date || ""}${a.time || ""}`.localeCompare(`${b.date || ""}${b.time || ""}`));
-  }, [calendarEvents, reports, maintenanceRows, plannedWorks, parts, appLanguage]);
+  }, [calendarEvents, reports, maintenanceRows, plannedWorks, parts, appLanguage, newEquipmentProjects,
+    visibleCalendarRelated, dailyProductions, calendarStart, calendarEnd]);
 
   const filteredReports = useMemo(() => {
     const keyword = reportSearch.toLowerCase().trim();
@@ -10248,17 +10328,8 @@ function renderHome() {
               </div>
 
               <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", marginTop: "16px" }}>
-                {row.nextDate && <button type="button" className="primaryButton" onClick={() => {
-                  const date = parseLocalDate(row.nextDate);
-                  if (!date) return;
-                  setCalendarMonth(date);
-                  setSelectedDate(row.nextDate);
-                  setCalendarCategoryFilter("定期保全");
-                  setCalendarOwnerFilter("");
-                  setCalendarMaintenanceId(null);
-                  setPage("calendar");
-                  window.scrollTo(0, 0);
-                }}>📅 {english ? "View next date in calendar" : "次回実施日をカレンダーで見る"}</button>}
+                {row.nextDate && <button type="button" className="primaryButton" onClick={() => openCalendarDate(row.nextDate, "定期保全")}>
+                  📅 {english ? "View next date in calendar" : "次回実施日をカレンダーで見る"}</button>}
                 <button className="primaryButton" disabled={!canWriteReports || completingMaintenance[row.id]}
                   onClick={() => completeMaintenanceRow(row)}>✅ {actionLabels(row.maintenanceType)[1]}</button>
                 <button className="primaryButton" disabled={!canWriteReports || completingMaintenance[row.id]}
@@ -12051,8 +12122,58 @@ function renderHome() {
     const visibleCalendarEvents = unifiedCalendarEvents.filter((event) => matchesCalendarFilters(event, calendarCategoryFilter, calendarOwnerFilter));
     const selectedEvents = visibleCalendarEvents.filter((event) => calendarEventOccursOn(event, selectedDate));
 
+    async function openCalendarRecord(event) {
+      try {
+        const reportId = event.sourceReportId || (event.sourceType === "maintenanceReports" ? event.sourceId : "");
+        if (reportId) {
+          await openTaskLinkedRecord({ kind: "report", id: reportId });
+          return;
+        }
+        if (event.sourceType === "plannedWorks" || event.plannedWorkId) {
+          await openTaskLinkedRecord({ kind: "work", id: event.plannedWorkId || event.sourceId });
+          return;
+        }
+        if (event.sourceType === "newEquipmentProjects") {
+          await openTaskLinkedRecord({ kind: "equipment", id: event.sourceId });
+          return;
+        }
+        if (event.sourceType === "partDelivery") {
+          setDashboardQueue("");
+          setSpareStockFilter("all");
+          setSpareSearch(event.partSearch || "");
+          setOpenSpareId(event.sourceId);
+        }
+        if (event.sourceType === "parts" && event.page === "maintenance") setCalendarMaintenanceId(event.sourceId);
+        if (event.sourceType === "serviceTasks") setCalendarTaskId(event.sourceId);
+        if (event.sourceType === "shiftHandover") setCalendarHandoverId(event.sourceId);
+        if (event.sourceType === "dailyProductions") setDailyProductionSearch(event.date);
+        setPage(event.page);
+        window.scrollTo(0, 0);
+      } catch (error) {
+        console.error("Calendar link failed:", error);
+        alert(english ? "Could not open the linked record." : "関連記録を開けませんでした。");
+      }
+    }
+
     return (
       <div data-no-translate="true">
+        <details className="miyamaPageTools" style={{ marginBottom: 12 }}>
+          <summary>{english ? "Go to a page" : "機能を開く"}</summary>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {menuItems.filter(item => item.key !== "calendar").map(item =>
+              <button type="button" key={item.key} onClick={() => {
+                setCalendarTaskId(null);
+                setCalendarHandoverId(null);
+                setCalendarMaintenanceId(null);
+                setTaskLinkedRecord(null);
+                setPage(item.key);
+                window.scrollTo(0, 0);
+              }}>{item.label}</button>
+            )}
+          </div>
+        </details>
+        {visibleCalendarRelated?.failed && <p role="alert">{english ? "Some linked schedules could not be loaded." : "一部の連携予定を読み込めませんでした。"}</p>}
+        {visibleCalendarRelated?.limited && <p>{english ? "Some linked entries exceed the monthly display limit." : "一部の連携予定が月間表示上限を超えています。"}</p>}
         <div className="reportGrid" style={{ marginBottom: 12 }}>
           <label>{english ? "Event type" : "予定の区分"}
             <select value={calendarCategoryFilter} onChange={(e) => setCalendarCategoryFilter(e.target.value)}>
@@ -12199,16 +12320,8 @@ function renderHome() {
                 {event.image && <img src={event.image} alt="" className="calendarPhoto" />}
 
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "12px" }}>
-                  {event.page && event.page !== "calendar" && (
-                    <button className="primaryButton" onClick={() => {
-                      if (event.sourceType === "partDelivery") {
-                        setDashboardQueue(""); setSpareSearch(event.partSearch || "");
-                      }
-                      if (event.sourceType === "parts" && event.page === "maintenance") {
-                        setCalendarMaintenanceId(event.sourceId);
-                      }
-                      setPage(event.page);
-                    }}>
+                  {(event.sourceReportId || event.plannedWorkId || (event.page && event.page !== "calendar")) && (
+                    <button className="primaryButton" onClick={() => openCalendarRecord(event)}>
                       {calendarText.openRelated}
                     </button>
                   )}
@@ -12569,6 +12682,8 @@ function renderHome() {
             )}
             <button className="primaryButton" onClick={() => printReport(row)}><Printer size={16} /> PDF/印刷</button>
             <button className="primaryButton" onClick={() => exportReportExcel(row)}><FileSpreadsheet size={16} /> Excel帳票（.xlsx）</button>
+            {reportPeriodDate(row) && <button type="button" className="primaryButton" onClick={() => openCalendarDate(reportPeriodDate(row))}>
+              📅 {appLanguage === "en" ? "View report date in calendar" : "報告日をカレンダーで見る"}</button>}
             <button className="primaryButton" onClick={() => copyReportLink(sourceRow.id)}><Link2 size={16} /> {appLanguage === "en" ? "Report link" : "報告書リンク"}</button>
             {isAdmin && canWriteReports && <button className="deleteButton" onClick={() => removeItem("maintenanceReports", sourceRow.id)}><Trash2 size={16} /> 削除</button>}
           </div>
@@ -13465,7 +13580,7 @@ function renderHome() {
               <textarea value={row.note || ""} disabled={!canWriteReports} onChange={(e) => updateField("plannedWorks", row.id, "note", e.target.value)} />
 
               <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", marginTop: "16px" }}>
-                <button className="primaryButton" onClick={() => setPage("calendar")}>
+                <button className="primaryButton" onClick={() => openCalendarDate(row.date || todayText(), row.date ? "計画工事" : "")}>
                   📅 カレンダー確認
                 </button>
 
@@ -15338,6 +15453,8 @@ Requirements:
 
                 <div className="miyamaNewEquipmentMeta">
                   <span>📅 {project.targetStartDate || "-"}</span>
+                  {project.targetStartDate && <button type="button" onClick={() => openCalendarDate(project.targetStartDate, "新規設備")}>
+                    {appLanguage === "en" ? "View scheduled start" : "カレンダーで予定を見る"}</button>}
                   <span>🧑‍💼 {project.productionEngineeringOwner || "-"}</span>
                   <span>🔧 {project.maintenanceOwner || "-"}</span>
                   <select
@@ -15985,6 +16102,7 @@ Requirements:
     if (page === "home") return renderHome();
     if (page === "serviceTasks") return userProfile?.active === true
       ? <ServiceTasks user={currentUser} openLink={openTaskLinkedRecord}
+          selectedTaskId={calendarTaskId} onOpenCalendar={date => openCalendarDate(date, "業務管理")}
           machines={[...new Set([...equipmentNames, ...EQUIPMENT_CATALOG.flatMap(({ group, line, equipment }) =>
             [equipmentLabel(equipmentKey(group, line)), equipmentLabel(equipmentKey(group, line, equipment))])])]
             .sort((a, b) => a.localeCompare(b, "ja", { numeric: true }))} />
@@ -15992,6 +16110,7 @@ Requirements:
     if (page === "ai") return renderMiyamaAi();
     if (page === "shiftHandover") return userProfile?.active === true ? (
       <ShiftHandover reports={reports} writable={canWriteReports}
+        selectedId={calendarHandoverId} openCalendar={date => openCalendarDate(date, "交替勤務の引継ぎ")}
         actor={{ uid: currentUser.uid, name: userProfile.name || currentUser.email || currentUser.uid }}
         machines={[...new Set([...equipmentNames, ...EQUIPMENT_CATALOG.flatMap(({ group, line, equipment }) =>
           [equipmentKey(group, line), equipmentKey(group, line, equipment)])])].sort((a, b) =>
@@ -16194,6 +16313,9 @@ return (
 
       {renderDashboardQueueBanner()}
       {showReportErrors && renderReportReadControls()}
+      {page !== "calendar" && <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 10 }}>
+        <button type="button" onClick={() => openCalendarDate(todayText())}>📅 {topMenuLabels.calendar}</button>
+      </div>}
       <main className="miyamaPageContent">
         {renderCurrentPage()}
       </main>
