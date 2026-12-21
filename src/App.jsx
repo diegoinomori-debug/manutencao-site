@@ -3,6 +3,7 @@ import { calculateReport } from "./utils/reportCalculations";
 import { writeReportWorkbook } from "./utils/reportWorkbook";
 import { groupMaintenanceRows } from "./utils/maintenanceGroups";
 import { recordMaintenanceCompletion } from "./utils/maintenanceCompletion";
+import { maintenanceStandardSheet, parseMaintenanceStandard } from "./utils/maintenanceStandardImport";
 import MaintenanceHistory from "./components/MaintenanceHistory";
 import { toLocalDateText, parseLocalDate, normalizeDateTime, normalizeDateOnly, reportPeriodDate, equipmentHistoryDate } from "./utils/reportDates";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
@@ -9952,6 +9953,44 @@ function renderHome() {
       try {
         const data = await file.arrayBuffer();
         const workbook = XLSX.read(data, { cellDates: true });
+
+        if (workbook.Sheets[maintenanceStandardSheet]) {
+          const rows = XLSX.utils.sheet_to_json(workbook.Sheets[maintenanceStandardSheet], { header: 1, defval: "", blankrows: true });
+          const preview = parseMaintenanceStandard(rows);
+          const ready = [];
+          const skipped = [];
+          const keys = new Set(existingPartKeys);
+          for (const { item, rowNumber, error } of preview) {
+            const key = makePartDuplicateKey(item);
+            if (error) {
+              skipped.push(`${rowNumber}行：${error}`);
+              continue;
+            }
+            if (keys.has(key)) {
+              duplicated += 1;
+              skipped.push(`${rowNumber}行：登録済みまたはシート内重複`);
+              continue;
+            }
+            keys.add(key);
+            ready.push({ item, key });
+          }
+          const equipment = [...new Set(ready.map(({ item }) => item.equipment))].join("、");
+          const message = [`対象設備：${equipment || "なし"}`, `新規登録：${ready.length}件`, ...skipped].join("\n");
+          if (!ready.length) {
+            alert(message);
+            continue;
+          }
+          if (!window.confirm(`${message}\n\n対象設備と点検基準・周期を確認しましたか？\n確認した場合のみ新規登録します。`)) continue;
+          for (const { item, key } of ready) {
+            if (await createUniqueImport("parts", item, key)) {
+              existingPartKeys.add(key);
+              success += 1;
+            } else {
+              duplicated += 1;
+            }
+          }
+          continue;
+        }
 
         for (const sheetName of workbook.SheetNames) {
           const sheet = workbook.Sheets[sheetName];
