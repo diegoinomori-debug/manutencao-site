@@ -3,7 +3,7 @@ import { calculateReport } from "./utils/reportCalculations";
 import { writeReportWorkbook } from "./utils/reportWorkbook";
 import { groupMaintenanceRows } from "./utils/maintenanceGroups";
 import { toLocalDateText, parseLocalDate, normalizeDateTime, normalizeDateOnly, reportPeriodDate, equipmentHistoryDate } from "./utils/reportDates";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 // V14: 日本語IME対応、設備選択、日付入力補正、次回実施日・残り日数の即時計算を安定化。
 import * as XLSX from "xlsx";
 import QRCode from "qrcode";
@@ -405,58 +405,8 @@ function toNumber(value, fallback = 0) {
   return Number.isFinite(num) ? num : fallback;
 }
 
-function hoursBetween(startValue, endValue) {
-  if (!startValue || !endValue) return 0;
-  const start = new Date(normalizeDateTime(startValue));
-  const end = new Date(normalizeDateTime(endValue));
-  if (isNaN(start.getTime()) || isNaN(end.getTime())) return 0;
-  return Math.max(0, (end - start) / 3600000);
-}
 
 
-function calculateSmartMaintenance(part = {}) {
-  const lastDate = normalizeDateOnly(part.lastDate);
-  const cycleDays = toNumber(part.cycle, 0);
-  const dateNextDate = lastDate && cycleDays > 0 ? addDays(lastDate, cycleDays) : "";
-
-  const currentProductionCount = toNumber(part.currentProductionCount, 0);
-  const lastProductionCount = toNumber(part.lastProductionCount, 0);
-  const cycleProductionCount = toNumber(part.cycleProductionCount, 0);
-  const productionUsed = Math.max(0, currentProductionCount - lastProductionCount);
-  const productionRemain = cycleProductionCount > 0 ? Math.max(0, cycleProductionCount - productionUsed) : "";
-
-  const daysFromLast = lastDate ? Math.max(1, Math.ceil((parseLocalDate(todayText()) - parseLocalDate(lastDate)) / (1000 * 60 * 60 * 24))) : 0;
-  const autoDailyAverage = daysFromLast > 0 && productionUsed > 0 ? Math.round(productionUsed / daysFromLast) : 0;
-  const dailyAverageProduction = toNumber(part.dailyAverageProduction, autoDailyAverage);
-
-  let productionNextDate = "";
-  if (cycleProductionCount > 0 && productionRemain !== "" && dailyAverageProduction > 0) {
-    productionNextDate = addDays(todayText(), Math.ceil(productionRemain / dailyAverageProduction));
-  }
-
-  const candidates = [dateNextDate, productionNextDate].filter(Boolean).sort();
-  // Always recalculate from the latest lastDate/cycle values.
-  // Do not keep a stale nextDate saved before the user changed the cycle.
-  const nextDate = candidates[0] || dateNextDate || productionNextDate || "";
-  const daysLeft = diffDays(nextDate);
-  const status = getStatus(daysLeft);
-
-  let urgentReason = "周期";
-  if (productionNextDate && (!dateNextDate || productionNextDate <= dateNextDate)) urgentReason = "生産数周期";
-  if (!productionNextDate && !dateNextDate) urgentReason = "未入力";
-
-  return {
-    dateNextDate,
-    productionNextDate,
-    nextDate,
-    daysLeft,
-    status,
-    productionUsed,
-    productionRemain,
-    dailyAverageProduction,
-    urgentReason,
-  };
-}
 
 function cleanEquipmentName(value = "") {
   const raw = String(value || "").trim();
@@ -795,15 +745,7 @@ function EquipmentQr({ machine, language }) {
   url.searchParams.set("machine", machine);
   const link = url.toString();
   const qr = qrResult?.link === link ? qrResult.data : "";
-  // Keep one mounted QR control. Reset it when the selected machine changes.
-  useEffect(() => {
-    requestId.current += 1;
-    inFlight.current = false;
-    setQr(null);
-    setBusy(false);
-    setError(false);
-    return () => { requestId.current += 1; };
-  }, [link]);
+  useEffect(() => () => { requestId.current += 1; }, []);
 
   async function generateQr() {
     if (inFlight.current) return;
@@ -964,15 +906,7 @@ function reportStatusColor(status) {
 }
 
 
-function clampPercent(value) {
-  const n = Number(value || 0);
-  if (!Number.isFinite(n)) return 0;
-  return Math.max(0, Math.min(100, n));
-}
 
-function formatYen(value) {
-  return `${Math.round(Number(value || 0)).toLocaleString()}円`;
-}
 
 function escapeReportHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, ch => ({
@@ -4230,83 +4164,43 @@ function ImeSafeTextarea({ value = "", onCommit, onChange, ...props }) {
 }
 
 
-function AsyncTranslatedText({ text = "", language = "ja", as: Tag = "span", ...props }) {
-  const original = String(text ?? "");
-  const [displayText, setDisplayText] = useState(original);
-
+function useTranslatedField(value, language, thaiLoading = "") {
+  const original = String(value ?? "");
+  const [result, setResult] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  const eligible = language !== "ja" && shouldTranslateLongText(original, language);
   useEffect(() => {
-    let cancelled = false;
+    if (!eligible) return;
     const controller = new AbortController();
+    translateJapaneseLongText(original, controller.signal, language).then(translated => {
+      if (controller.signal.aborted) return;
+      const display = String(translated || original);
+      const failed = display.trim() === original.trim() || (language === "th" && !containsThaiText(display));
+      setResult({ original, language, attempt, display, failed });
+    }).catch(error => {
+      if (controller.signal.aborted || error?.name === "AbortError") return;
+      console.warn("Field translation failed:", error);
+      setResult({ original, language, attempt, display: original, failed: true });
+    });
+    return () => controller.abort();
+  }, [attempt, eligible, language, original]);
+  const current = eligible && result?.original === original && result.language === language && result.attempt === attempt ? result : null;
+  const loading = { th: thaiLoading, es: "Traduciendo...", en: "Translating..." };
+  return {
+    displayValue: current?.display ?? (eligible && thaiLoading ? loading[language] || original : original),
+    translationFailed: current?.failed ?? false,
+    retry: () => setAttempt(previous => previous + 1),
+  };
+}
 
-    if (language === "ja" || !shouldTranslateLongText(original, language)) {
-      setDisplayText(original);
-      return () => controller.abort();
-    }
+function AsyncTranslatedText({ text = "", language = "ja", as: Tag = "span", ...props }) {
+  const { displayValue } = useTranslatedField(text, language);
 
-    setDisplayText(original);
-
-    translateJapaneseLongText(original, controller.signal, language)
-      .then((translated) => {
-        if (!cancelled) setDisplayText(translated || original);
-      })
-      .catch((error) => {
-        if (!cancelled && error?.name !== "AbortError") {
-          console.warn("Field translation failed:", error);
-          setDisplayText(original);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [original, language]);
-
-  return <Tag {...props}>{displayText}</Tag>;
+  return <Tag {...props}>{displayValue}</Tag>;
 }
 
 function TranslatedReadOnlyInput({ value = "", language = "ja", placeholder = "", ...props }) {
-  const original = String(value ?? "");
-  const [displayValue, setDisplayValue] = useState(original);
-  const [retryToken, setRetryToken] = useState(0);
-  const [translationFailed, setTranslationFailed] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    const controller = new AbortController();
-
-    if (language === "ja" || !shouldTranslateLongText(original, language)) {
-      setDisplayValue(original);
-      setTranslationFailed(false);
-      return () => controller.abort();
-    }
-
-    setTranslationFailed(false);
-    setDisplayValue(
-      language === "th" ? "กำลังแปล..." : language === "es" ? "Traduciendo..." : language === "en" ? "Translating..." : original
-    );
-
-    translateJapaneseLongText(original, controller.signal, language)
-      .then((translated) => {
-        if (cancelled) return;
-        const next = String(translated || original);
-        const failedThai = shouldTranslateLongText(original, language) && (next.trim() === original.trim() || (language === "th" && !containsThaiText(next)));
-        setTranslationFailed(failedThai);
-        setDisplayValue(next);
-      })
-      .catch((error) => {
-        if (!cancelled && error?.name !== "AbortError") {
-          console.warn("Input display translation failed:", error);
-          setTranslationFailed(true);
-          setDisplayValue(original);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [original, language, retryToken]);
+  const { displayValue, translationFailed, retry } = useTranslatedField(value, language, "กำลังแปล...");
 
   return (
     <div className="miyamaTranslatedInputWrap">
@@ -4329,7 +4223,7 @@ function TranslatedReadOnlyInput({ value = "", language = "ja", placeholder = ""
         <button
           type="button"
           className="miyamaTranslationRetryButton miyamaTranslationRetrySmall"
-          onClick={() => setRetryToken((value) => value + 1)}
+          onClick={retry}
         >
           {language === "en" ? "Translation unavailable — retry" : language === "es" ? "Traducción no disponible — reintentar" : "🔄 แปลอีกครั้ง"}
         </button>
@@ -4339,47 +4233,7 @@ function TranslatedReadOnlyInput({ value = "", language = "ja", placeholder = ""
 }
 
 function TranslatedReadOnlyTextarea({ value = "", language = "ja", placeholder = "", ...props }) {
-  const original = String(value ?? "");
-  const [displayValue, setDisplayValue] = useState(original);
-  const [retryToken, setRetryToken] = useState(0);
-  const [translationFailed, setTranslationFailed] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    const controller = new AbortController();
-
-    if (language === "ja" || !shouldTranslateLongText(original, language)) {
-      setDisplayValue(original);
-      setTranslationFailed(false);
-      return () => controller.abort();
-    }
-
-    setTranslationFailed(false);
-    setDisplayValue(
-      language === "th" ? "กำลังแปลเนื้อหา..." : language === "es" ? "Traduciendo..." : language === "en" ? "Translating..." : original
-    );
-
-    translateJapaneseLongText(original, controller.signal, language)
-      .then((translated) => {
-        if (cancelled) return;
-        const next = String(translated || original);
-        const failedThai = shouldTranslateLongText(original, language) && (next.trim() === original.trim() || (language === "th" && !containsThaiText(next)));
-        setTranslationFailed(failedThai);
-        setDisplayValue(next);
-      })
-      .catch((error) => {
-        if (!cancelled && error?.name !== "AbortError") {
-          console.warn("Textarea display translation failed:", error);
-          setTranslationFailed(true);
-          setDisplayValue(original);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [original, language, retryToken]);
+  const { displayValue, translationFailed, retry } = useTranslatedField(value, language, "กำลังแปลเนื้อหา...");
 
   return (
     <div className="miyamaTranslatedTextareaWrap">
@@ -4402,7 +4256,7 @@ function TranslatedReadOnlyTextarea({ value = "", language = "ja", placeholder =
         <button
           type="button"
           className="miyamaTranslationRetryButton"
-          onClick={() => setRetryToken((value) => value + 1)}
+          onClick={retry}
         >
           {language === "en" ? "Translation unavailable — retry" : language === "es" ? "Traducción no disponible — reintentar" : "🔄 แปลเนื้อหาอีกครั้ง"}
         </button>
@@ -4415,9 +4269,6 @@ function TranslatedReadOnlyTextarea({ value = "", language = "ja", placeholder =
 // Firebaseの原文は変更せず、AI検索結果に表示する長文だけを翻訳します。
 // 翻訳結果はブラウザにキャッシュし、同じ文章を何度も通信しません。
 const MIYAMA_LONG_TRANSLATION_CACHE_KEY = "miyamaLongTranslationCacheV2_thai_content";
-const MIYAMA_TRANSLATE_ENDPOINT =
-  import.meta.env.VITE_TRANSLATION_API_URL ||
-  "https://translate.googleapis.com/translate_a/single";
 
 function containsJapaneseText(value = "") {
   return /[ぁ-んァ-ン一-龯々〆ヵヶ]/.test(String(value || ""));
@@ -5090,10 +4941,14 @@ function MaintenanceApp({ currentUser, userProfile }) {
     } finally {
       try {
         if (secondaryAuth?.currentUser) await signOut(secondaryAuth);
-      } catch {}
+      } catch (error) {
+        console.warn("Secondary session cleanup failed:", error);
+      }
       try {
         if (secondaryApp) await deleteApp(secondaryApp);
-      } catch {}
+      } catch (error) {
+        console.warn("Secondary app cleanup failed:", error);
+      }
       setCreatingSystemUser(false);
     }
   }
@@ -5349,8 +5204,9 @@ function MaintenanceApp({ currentUser, userProfile }) {
     }
   }, []);
 
+  const readUsersForPage = useEffectEvent(() => loadSystemUsers());
   useEffect(() => {
-    if (isAdmin && page === "users") loadSystemUsers();
+    if (isAdmin && page === "users") readUsersForPage();
   }, [isAdmin, page]);
 
   const [globalSearch, setGlobalSearch] = useState("");
@@ -5552,14 +5408,9 @@ function MaintenanceApp({ currentUser, userProfile }) {
   const [sparePhotoOcrText, setSparePhotoOcrText] = useState("");
   const [sparePhotoLoading, setSparePhotoLoading] = useState(false);
   const [ocrCandidates, setOcrCandidates] = useState([]);
-  const [aiSearch, setAiSearch] = useState("");
-  const [aiAnswer, setAiAnswer] = useState("");
-  const [aiVisibleCount, setAiVisibleCount] = useState(20);
   const [aiResultTranslations, setAiResultTranslations] = useState({});
-  const [aiTranslationLoading, setAiTranslationLoading] = useState(false);
   const [globalTranslationLoading, setGlobalTranslationLoading] = useState(false);
   const [globalTranslationError, setGlobalTranslationError] = useState("");
-  const [aiTranslationError, setAiTranslationError] = useState("");
   const [miyamaAiQuestion, setMiyamaAiQuestion] = useState("");
   const [miyamaAiAnswer, setMiyamaAiAnswer] = useState("MIYAMA AIへようこそ。設備名・部品名・不具合内容・費用・予定などを質問してください。");
   const [paidAiQuestion, setPaidAiQuestion] = useState("");
@@ -5576,17 +5427,6 @@ function MaintenanceApp({ currentUser, userProfile }) {
   const [productionMachineName, setProductionMachineName] = useState("");
   const [productionLineName, setProductionLineName] = useState("");
   const [productionSearch, setProductionSearch] = useState("");
-  const [productionTrendMode, setProductionTrendMode] = useState("day");
-  const [productionRankMode, setProductionRankMode] = useState("count");
-  const [productionRankTarget, setProductionRankTarget] = useState("machine");
-  const [productionDailyPeriod, setProductionDailyPeriod] = useState("today");
-  const [productionDailyStart, setProductionDailyStart] = useState(todayText());
-  const [productionDailyEnd, setProductionDailyEnd] = useState(todayText());
-  const [productionDailyMachine, setProductionDailyMachine] = useState("all");
-  const [productionSelectedMachine, setProductionSelectedMachine] = useState("all");
-  const [productionAiQuestion, setProductionAiQuestion] = useState("");
-  const [productionAiAnswer, setProductionAiAnswer] = useState("生産状況AIへようこそ。停止理由・設備名・アラームNo・改善案などを質問してください。");
-  const [aiLevel, setAiLevel] = useState("");
   const [autoReportInput, setAutoReportInput] = useState("");
   const [autoReportAiLoading, setAutoReportAiLoading] = useState(false);
   const [autoReportAiAnswer, setAutoReportAiAnswer] = useState("");
@@ -5634,16 +5474,15 @@ function MaintenanceApp({ currentUser, userProfile }) {
     other: false,
   });
 
-  useEffect(() => {
-    if (!newReport) {
-      setSimilarProblems([]);
-      return undefined;
-    }
+  const { equipment: draftMachine, lineName: draftLine, machineName: draftMachineName,
+    phenomenon: draftPhenomenon, troublePoint: draftTroublePoint, why1, why2, why3, action, replacedPart } = newReport || {};
 
-    const equipment = String(newReport.equipment || "").trim();
-    const lineName = String(newReport.lineName || "").trim();
-    const phenomenon = String(newReport.phenomenon || "").trim();
-    const troublePoint = String(newReport.troublePoint || "").trim();
+  useEffect(() => {
+
+    const equipment = String(draftMachine || "").trim();
+    const lineName = String(draftLine || "").trim();
+    const phenomenon = String(draftPhenomenon || "").trim();
+    const troublePoint = String(draftTroublePoint || "").trim();
 
     if (!equipment && !lineName && !phenomenon && !troublePoint) {
       setSimilarProblems([]);
@@ -5656,14 +5495,14 @@ function MaintenanceApp({ currentUser, userProfile }) {
           {
             equipment,
             lineName,
-            machineName: newReport.machineName || "",
+            machineName: draftMachineName || "",
             phenomenon,
             troublePoint,
-            why1: newReport.why1 || "",
-            why2: newReport.why2 || "",
-            why3: newReport.why3 || "",
-            action: newReport.action || "",
-            replacedPart: newReport.replacedPart || "",
+            why1: why1 || "",
+            why2: why2 || "",
+            why3: why3 || "",
+            action: action || "",
+            replacedPart: replacedPart || "",
           },
           reports,
           {
@@ -5681,15 +5520,16 @@ function MaintenanceApp({ currentUser, userProfile }) {
 
     return () => window.clearTimeout(timer);
   }, [
-    newReport?.equipment,
-    newReport?.lineName,
-    newReport?.phenomenon,
-    newReport?.troublePoint,
-    newReport?.why1,
-    newReport?.why2,
-    newReport?.why3,
-    newReport?.action,
-    newReport?.replacedPart,
+    draftMachine,
+    draftLine,
+    draftMachineName,
+    draftPhenomenon,
+    draftTroublePoint,
+    why1,
+    why2,
+    why3,
+    action,
+    replacedPart,
     reports,
   ]);
 
@@ -5711,19 +5551,21 @@ function MaintenanceApp({ currentUser, userProfile }) {
   }
 
 
-  useEffect(() => {
+  const readInitialData = useEffectEvent(() => {
     loadOnDemand("parts", loadParts);
     loadOnDemand("reports", loadReports);
-  }, []);
+  });
+  useEffect(() => { readInitialData(); }, []);
 
-  useEffect(() => {
+  const readDataForPage = useEffectEvent(page => {
     if (["calendar", "ai", "miyamaAi"].includes(page)) loadOnDemand("calendar", loadCalendar);
     if (["work", "calendar", "ai", "miyamaAi"].includes(page)) loadOnDemand("works", loadPlannedWorks);
     if (page === "newEquipment") loadOnDemand("equipment", loadNewEquipmentProjects);
     if (["home", "dailyProduction", "maintenance", "calendar", "ai", "miyamaAi"].includes(page))
       loadOnDemand("dailyProduction", loadDailyProductions);
     if (page === "csvAnalytics" || page === "production") loadOnDemand("productionLogs", loadProductionLogs);
-  }, [page]);
+  });
+  useEffect(() => { readDataForPage(page); }, [page]);
 
   useEffect(() => {
     if (page !== "home") return;
@@ -5888,8 +5730,8 @@ function MaintenanceApp({ currentUser, userProfile }) {
 
     try {
       setReportSavingId(reportId);
-      const { id, ...plainDraft } = draft;
-      const reportToSave = sanitizeReportDates(plainDraft);
+      const reportToSave = sanitizeReportDates(draft);
+      delete reportToSave.id;
       Object.assign(reportToSave, await reportLookupFields(reportToSave));
       // Operational progress is saved only through RepairProgress transactions.
       // A report draft opened earlier must not overwrite another user's progress.
@@ -5997,8 +5839,9 @@ function MaintenanceApp({ currentUser, userProfile }) {
     }
   }
 
+  const readLatestForHome = useEffectEvent(() => loadOnDemand("latestReports", loadLatestReports, true));
   useEffect(() => {
-    if (page === "home") loadOnDemand("latestReports", loadLatestReports, true);
+    if (page === "home") readLatestForHome();
   }, [page]);
 
   const [machineLatestRepair, setMachineLatestRepair] = useState(null);
@@ -7326,24 +7169,6 @@ function MaintenanceApp({ currentUser, userProfile }) {
     return queued.filter((row) => containsAll(row.searchText, keywords));
   }, [spareRows, spareSearch, dashboardQueue]);
 
-  const overCount = maintenanceRows.filter((r) => r.status === "交換超過").length;
-  const nearCount = maintenanceRows.filter((r) => r.status === "交換間近").length;
-  const lowStockCount = dashboardQueueRows(spareRows, "stock").length;
-  const monthReportCount = reports.filter((report) =>
-    (report.createdAt || "").startsWith(new Date().toISOString().slice(0, 7))
-  ).length;
-
-
-  const currentMonthText = todayText().slice(0, 7);
-  const monthReports = reports.filter((report) => String(report.createdAt || report.workStartDateTime || "").startsWith(currentMonthText));
-  const monthStopHours = monthReports.reduce((sum, report) => sum + Number(calculateReport(report).stopTimeHours || 0), 0);
-  const monthRepairHours = monthReports.reduce((sum, report) => sum + hoursBetween(report.workStartDateTime, report.workEndDateTime), 0);
-  const monthTotalCost = monthReports.reduce((sum, report) => sum + Number(calculateReport(report).totalCost || 0), 0);
-  const stopPercentOneShift = (monthStopHours / 8) * 100;
-  const stopPercentTwoShift = (monthStopHours / 16) * 100;
-  const estimatedAvailabilityTwoShift = clampPercent(100 - stopPercentTwoShift);
-
-
   const unifiedCalendarEvents = useMemo(() => {
     // Keep the saved calendar entry, including any edits to its date or details.
     // Planned-work entries are separate even when created from the same report.
@@ -7519,127 +7344,6 @@ function MaintenanceApp({ currentUser, userProfile }) {
       .sort((a, b) => b.score - a.score);
   }, [globalSearch, reports, maintenanceRows, spareRows, calendarEvents, plannedWorks]);
 
-  const aiResults = useMemo(() => {
-    const keyword = aiSearch.toLowerCase().trim();
-    if (!keyword) return [];
-
-    const keywords = keyword.split(/\s+/);
-
-    const allItems = [
-      ...reports.map((r) => ({
-        category: "📝 保全報告書",
-        reportId: r.id,
-        page: r.approvalStatus === "承認済み" ? "approvedReports" : "report",
-        title: r.equipment || "設備名なし",
-        date: r.createdAt || "-",
-        text: `${r.lineName || ""} ${r.phenomenon || ""} ${r.troublePoint || ""} ${r.why1 || ""} ${r.why2 || ""} ${r.why3 || ""} ${r.action || ""} ${r.note || ""}`,
-      })),
-      ...maintenanceRows.map((p) => ({
-        category: "🔧 定期保全",
-        page: "maintenance",
-        title: p.equipment || "設備名なし",
-        date: p.nextDate || "-",
-        text: `${p.partName || ""} ${p.partNo || ""} ${p.status || ""} ${p.note || ""}`,
-      })),
-      ...spareRows.map((p) => ({
-        category: "📦 予備品管理",
-        page: "spare",
-        title: p.partName || "部品名なし",
-        date: p.leadTime || "-",
-        text: `${p.equipment || ""} ${p.lineName || ""} ${p.partNo || ""} ${p.serialNo || ""} ${p.maker || ""} ${p.supplier || ""} ${p.purchaseUrl || ""} ${p.location || ""} ${p.locationRack || ""} ${p.category || ""} ${p.stockStatus || ""}`,
-      })),
-      ...calendarEvents.map((c) => ({
-        category: "📅 カレンダー",
-        page: "calendar",
-        title: c.title || "予定",
-        date: c.date || "-",
-        text: `${c.category || ""} ${c.detail || ""} ${c.owner || ""}`,
-      })),
-      ...plannedWorks.map((w) => ({
-        category: "🏗️ 計画工事",
-        page: "work",
-        title: w.title || "計画工事",
-        date: w.date || "-",
-        text: `${w.equipment || ""} ${w.purpose || ""} ${w.detail || ""} ${w.status || ""} ${w.note || ""}`,
-      })),
-    ];
-
-    return allItems
-      .map((item) => {
-        const allText = `${item.category} ${item.title} ${item.date} ${item.text}`.toLowerCase();
-        const score = keywords.filter((k) => allText.includes(k)).length;
-        return { ...item, score };
-      })
-      .filter((item) => item.score > 0)
-      .sort((a, b) => b.score - a.score);
-  }, [aiSearch, reports, maintenanceRows, spareRows, calendarEvents, plannedWorks]);
-
-
-  const visibleAiResults = useMemo(
-    () => aiResults.slice(0, aiVisibleCount),
-    [aiResults, aiVisibleCount]
-  );
-
-  useEffect(() => {
-    setAiVisibleCount(20);
-  }, [aiSearch]);
-
-  useEffect(() => {
-    if (appLanguage !== "en" || visibleAiResults.length === 0) {
-      setAiTranslationLoading(false);
-      setAiTranslationError("");
-      return undefined;
-    }
-
-    const controller = new AbortController();
-    let cancelled = false;
-
-    async function translateVisibleResults() {
-      setAiTranslationLoading(true);
-      setAiTranslationError("");
-      try {
-        // 2件ずつ処理して翻訳サービスとブラウザへの負荷を抑えます。
-        for (let start = 0; start < visibleAiResults.length; start += 2) {
-          const group = visibleAiResults.slice(start, start + 2);
-          const translatedGroup = await Promise.all(
-            group.map(async (item, offset) => {
-              const realIndex = start + offset;
-              const key = makeAiTranslationItemKey(item, realIndex);
-              if (aiResultTranslations[key]) return [key, aiResultTranslations[key]];
-
-              const [title, text] = await Promise.all([
-                translateJapaneseLongText(item.title || "", controller.signal, appLanguage),
-                translateJapaneseLongText(item.text || "", controller.signal, appLanguage),
-              ]);
-              return [key, { title, text }];
-            })
-          );
-
-          if (cancelled) return;
-          setAiResultTranslations((current) => ({
-            ...current,
-            ...Object.fromEntries(translatedGroup),
-          }));
-        }
-      } catch (error) {
-        if (error?.name !== "AbortError" && !cancelled) {
-          console.error("Long text translation failed:", error);
-          setAiTranslationError("Automatic translation could not be loaded. The original Japanese text is being displayed.");
-        }
-      } finally {
-        if (!cancelled) setAiTranslationLoading(false);
-      }
-    }
-
-    translateVisibleResults();
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  // aiResultTranslationsは依存配列に入れません。追加のたびに通信を再開始しないためです。
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [appLanguage, visibleAiResults]);
-
   const globalTotalPages = Math.max(1, Math.ceil(globalResults.length / GLOBAL_RESULTS_PER_PAGE));
   const safeGlobalPage = Math.min(globalPage, globalTotalPages);
   const globalPageStart = (safeGlobalPage - 1) * GLOBAL_RESULTS_PER_PAGE;
@@ -7711,44 +7415,6 @@ function MaintenanceApp({ currentUser, userProfile }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appLanguage, visibleGlobalResults]);
 
-  function makeAiAnswer() {
-    if (!aiSearch.trim()) {
-      setAiLevel("");
-      setAiAnswer("検索したい内容を入力してください。");
-      return;
-    }
-
-    if (aiResults.length === 0) {
-      setAiLevel("🟢 履歴なし");
-      setAiAnswer(
-        "関連する履歴は見つかりませんでした。\n\n新しいトラブルまたは新しい部品の可能性があります。保全報告書、定期保全、予備品管理に情報を登録してください。"
-      );
-      return;
-    }
-
-    const best = aiResults[0];
-    const text = `${aiSearch} ${best.title} ${best.text}`;
-    const highWords = ["停止", "ライン停止", "サーボ", "モーター", "安全", "異常停止", "漏れ", "火花", "焼損", "破損", "緊急"];
-    const middleWords = ["異常", "交換", "確認", "不具合", "センサー", "ロードセル", "エラー", "調整", "在庫不足"];
-    const highHit = highWords.some((word) => text.includes(word));
-    const middleHit = middleWords.some((word) => text.includes(word));
-
-    let level = "🟢 軽微";
-    let reason = "重大な停止や安全に関わるキーワードは少ないです。";
-
-    if (highHit || aiResults.length >= 4) {
-      level = "🔴 緊急確認";
-      reason = "停止、安全、重要設備、または複数の関連履歴が見つかりました。";
-    } else if (middleHit || aiResults.length >= 1) {
-      level = "🟡 注意";
-      reason = "異常、交換、確認、センサー系、在庫不足など注意が必要な内容が含まれています。";
-    }
-
-    setAiLevel(level);
-    setAiAnswer(
-      `【Maintenance AI 分析結果】\n\n危険度：${level}\n\n理由：\n・${reason}\n\n関連データ：${aiResults.length}件\n\n一番近い履歴：\n種類：${best.category}\n日付：${best.date}\nタイトル：${best.title}\n\n内容：\n${best.text}\n\n確認ポイント：\n・同じ設備、同じ部品、同じ異常内容がないか確認してください。\n・過去の原因と処置内容を参考にしてください。\n・再発している場合は、再発防止内容の見直しが必要です。\n・在庫不足が関係する場合は、予備品管理を確認してください。`
-    );
-  }
 
   function buildAutoReportDraft(inputText = autoReportInput) {
     const input = String(inputText || "").trim();
@@ -8224,26 +7890,6 @@ Do not recommend bypassing guards, interlocks, lockout/tagout, or electrical pro
   }
 
 
-  function ExecutiveMetric({ icon, label, value, percent, tone = "normal", sub }) {
-    const safePercent = clampPercent(percent);
-    return (
-      <div className="executiveMetricCard">
-        <div className="executiveMetricTop">
-          <div>
-            <span className="executiveMetricLabel">{label}</span>
-            <strong className="executiveMetricValue">{value}</strong>
-          </div>
-          <div className="executiveMetricIcon">{icon}</div>
-        </div>
-        {sub && <p style={{ margin: "8px 0 0", color: "#64748b", fontSize: "13px" }}>{sub}</p>}
-        {percent !== undefined && (
-          <div className="kpiBarOuter">
-            <div className={`kpiBarInner ${tone}`} style={{ width: `${safePercent}%` }} />
-          </div>
-        )}
-      </div>
-    );
-  }
 
   function getReportUrl(reportId) {
     const base = typeof window !== "undefined" ? window.location.origin : "";
@@ -8286,27 +7932,6 @@ Do not recommend bypassing guards, interlocks, lockout/tagout, or electrical pro
     win.print();
   }
 
-const formatExcelDate = (value) => {
-  if (!value) return "";
-
-  if (typeof value === "number") {
-    const date = XLSX.SSF.parse_date_code(value);
-    if (!date) return "";
-    const yyyy = date.y;
-    const mm = String(date.m).padStart(2, "0");
-    const dd = String(date.d).padStart(2, "0");
-    return `${yyyy}-${mm}-${dd}`;
-  }
-
-  try {
-    const date = new Date(value);
-    if (!isNaN(date.getTime())) {
-      return toLocalDateText(date);
-    }
-  } catch {}
-
-  return String(value).replace(/\//g, "-").split(" ")[0];
-};
 
 const excelText = (...values) => {
   for (const value of values) {
@@ -12540,28 +12165,6 @@ function renderHome() {
       setReportDraftField(sourceRow.id, field, value);
     };
 
-    const setSavedApprovalStatus = (nextStatus) => {
-      if (nextStatus === "承認済み" && !canApprove) {
-        alert(approvalPermissionMessage("approve"));
-        return;
-      }
-
-      if (nextStatus === "承認待ち" && !canInspect) {
-        alert(approvalPermissionMessage("inspect"));
-        return;
-      }
-
-      if (
-        row.approvalStatus === "承認済み" &&
-        nextStatus !== "承認済み" &&
-        !canApprove
-      ) {
-        alert(approvalPermissionMessage("approve"));
-        return;
-      }
-
-      setRow("approvalStatus", nextStatus);
-    };
 
     const requestInspection = async () => {
       if (isDirty || reportSavingId === sourceRow.id) {
@@ -13791,179 +13394,6 @@ function renderHome() {
     );
   }
 
-  function renderAiSearch() {
-    return (
-      <div className="tableWrap">
-        <h2>🔍 AI検索</h2>
-        <p>保全報告書・定期保全・予備品管理・カレンダー・計画工事から関連情報をまとめて検索します。</p>
-
-        <input
-          value={aiSearch}
-          onChange={(e) => {
-            setAiSearch(e.target.value);
-            setGlobalSearch(e.target.value);
-          }}
-          placeholder="例：ロードセル 78-60 異常停止 在庫不足"
-          style={{ margin: "16px 0" }}
-        />
-
-        <button className="primaryButton" onClick={makeAiAnswer}><Bot size={16} /> AI分析</button>
-
-        <div className="calendarEditCard" style={{ marginTop: "20px" }}>
-          <h3>🤖 AI保全アシスタント</h3>
-          <p>
-            短く入力すると、同じ画面で報告書の下書き作成・過去事例検索・MIYAMA AIへの質問ができます。
-            自動保存はしません。内容を確認してから保存してください。
-          </p>
-
-          <textarea
-            value={autoReportInput}
-            onChange={(e) => setAutoReportInput(e.target.value)}
-            placeholder="例：78-60 箱替え動作が完了しない 光電センサー確認"
-            style={{ minHeight: "110px" }}
-          />
-
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-              gap: "10px",
-              marginTop: "12px",
-            }}
-          >
-            <button type="button" className="primaryButton" onClick={createAutoReport}>
-              📝 報告書の下書きを作成
-            </button>
-
-            <button type="button" className="primaryButton" onClick={searchAutoReportProblems}>
-              🔎 類似問題を検索
-            </button>
-
-            <button
-              type="button"
-              className="primaryButton"
-              onClick={askAutoReportAI}
-              disabled={autoReportAiLoading}
-              style={{ opacity: autoReportAiLoading ? 0.65 : 1 }}
-            >
-              <Bot size={17} />
-              {autoReportAiLoading ? "分析中..." : "MIYAMA AIへ質問"}
-            </button>
-          </div>
-
-          {autoReportHistoryMessage && (
-            <div
-              style={{
-                marginTop: "12px",
-                padding: "10px 12px",
-                borderRadius: "12px",
-                background: "#eff6ff",
-                color: "#1e40af",
-                fontWeight: 800,
-              }}
-            >
-              {autoReportHistoryMessage}
-            </div>
-          )}
-
-          {autoReportAiError && (
-            <div
-              role="alert"
-              style={{
-                marginTop: "12px",
-                padding: "10px 12px",
-                borderRadius: "12px",
-                background: "#fee2e2",
-                color: "#991b1b",
-                fontWeight: 800,
-              }}
-            >
-              {autoReportAiError}
-            </div>
-          )}
-
-          {autoReportAiAnswer && (
-            <div
-              style={{
-                marginTop: "14px",
-                padding: "14px",
-                border: "1px solid #c4b5fd",
-                borderRadius: "14px",
-                background: "#faf5ff",
-                whiteSpace: "pre-wrap",
-                lineHeight: 1.65,
-              }}
-            >
-              <strong>🤖 MIYAMA AI回答</strong>
-              <div style={{ marginTop: "8px" }}>{autoReportAiAnswer}</div>
-            </div>
-          )}
-
-          {newReport && (
-            <div style={{ marginTop: "18px" }}>
-              <ReportDraftForm />
-            </div>
-          )}
-        </div>
-
-        {aiLevel && (
-          <div className={`calendarEditCard aiDiagnosisBox ${aiLevel.includes("緊急") ? "aiHigh" : aiLevel.includes("注意") ? "aiMiddle" : "aiLow"}`} style={{ marginTop: "20px" }}>
-            <h3><Bot size={18} /> AI診断：{aiLevel}</h3>
-            <div className="executiveDashboardGrid">
-              <ExecutiveMetric icon="🚨" label="危険度" value={aiLevel} percent={aiLevel.includes("緊急") ? 90 : aiLevel.includes("注意") ? 55 : 20} tone={aiLevel.includes("緊急") ? "danger" : aiLevel.includes("注意") ? "warn" : "normal"} />
-              <ExecutiveMetric icon="📚" label="類似履歴" value={`${aiResults.length}件`} percent={Math.min(100, aiResults.length * 20)} />
-              <ExecutiveMetric icon="🔍" label="確認ポイント" value={aiResults[0]?.title || "履歴確認"} percent={65} />
-            </div>
-          </div>
-        )}
-
-        {aiAnswer && <div className="calendarEditCard" style={{ marginTop: "20px", whiteSpace: "pre-line" }}>{aiAnswer}</div>}
-
-        <h3 style={{ marginTop: "24px" }}>関連データ一覧：{aiResults.length}件</h3>
-        {aiResults.length === 0 && aiSearch && <p>該当する履歴が見つかりません。</p>}
-
-        {appLanguage === "en" && aiTranslationLoading && (
-          <p style={{ fontWeight: 700 }}>🌐 Translating the displayed reports...</p>
-        )}
-        {appLanguage === "en" && aiTranslationError && (
-          <p style={{ color: "#b45309", fontWeight: 700 }}>{aiTranslationError}</p>
-        )}
-
-        {visibleAiResults.map((item, index) => {
-          const translationKey = makeAiTranslationItemKey(item, index);
-          const translated = aiResultTranslations[translationKey];
-          const displayTitle = appLanguage === "en" && translated?.title ? translated.title : item.title;
-          const displayText = appLanguage === "en" && translated?.text ? translated.text : item.text;
-
-          return (
-            <div key={translationKey} className="calendarEditCard" style={{ cursor: "pointer" }} onClick={() => item.page === "approvedReports" && item.reportId ? openApprovedReport(item.reportId) : setPage(item.page)}>
-              <b>{item.category} / {item.date}</b>
-              <h3>{displayTitle}</h3>
-              <p style={{ whiteSpace: "pre-wrap" }}>{displayText || "-"}</p>
-              {appLanguage === "en" && translated && containsJapaneseText(item.text) && (
-                <details onClick={(event) => event.stopPropagation()} style={{ marginTop: "10px" }}>
-                  <summary style={{ cursor: "pointer", fontWeight: 700 }}>Show original Japanese</summary>
-                  <p style={{ whiteSpace: "pre-wrap", color: "#64748b" }}>{item.text || "-"}</p>
-                </details>
-              )}
-            </div>
-          );
-        })}
-
-        {aiResults.length > visibleAiResults.length && (
-          <button
-            className="primaryButton"
-            style={{ marginTop: "16px" }}
-            onClick={() => setAiVisibleCount((current) => Math.min(current + 20, aiResults.length))}
-          >
-            {appLanguage === "en"
-              ? `Show 20 more (${visibleAiResults.length}/${aiResults.length})`
-              : `さらに20件表示（${visibleAiResults.length}/${aiResults.length}）`}
-          </button>
-        )}
-      </div>
-    );
-  }
 
 
   function renderMaintenanceAnalysis() {
@@ -14039,7 +13469,6 @@ function renderHome() {
 
     const totalReports = filtered.length;
     const totalStopHours = filtered.reduce((sum, row) => sum + toNumber(calculateReport(row).stopTimeHours, 0), 0);
-    const totalRepairHours = filtered.reduce((sum, row) => sum + toNumber(row.laborHours ?? calculateReport(row).laborHours, 0), 0);
     const totalCost = filtered.reduce((sum, row) => sum + toNumber(row.totalCost ?? calculateReport(row).totalCost, 0), 0);
     const timing = filtered.map(row => ({ row, ...reportTiming(row) }));
     const repairSamples = timing.filter(item => item.repair !== null && !item.repairReview);
@@ -14479,7 +13908,6 @@ function renderHome() {
   }
 
   function renderCsvAnalysis() {
-    const formatHours = (value) => `${Number(value || 0).toFixed(1)}H`;
     const cleanMachineName = (value) => cleanEquipmentName(value) || String(value || "NL自動機").trim() || "NL自動機";
     const periodOptions = [
       { key: "all", label: "全期間" },
@@ -14636,9 +14064,6 @@ function renderHome() {
     );
   }
 
-  function renderAnalytics() {
-    return renderMaintenanceAnalysis();
-  }
 
 
 
@@ -14812,1029 +14237,9 @@ function renderHome() {
     return rules.find((rule) => rule.words.some((word) => text.includes(word))) || { reason: "その他・未分類", solution: "発生条件を保全報告書で確認し、同一アラームの発生傾向を見て対策を設定してください。" };
   }
 
-  function cleanMachineName(value) {
-    const raw = String(value || "").trim();
 
-    // CSVに設備名が入っていない場合でも、画面上で「設備未設定」と出さず、
-    // このラインの標準設備名として表示します。
-    if (!raw || raw === "設備未設定" || raw === "未設定" || raw === "未入力" || raw === "-") {
-      return "NL自動機";
-    }
 
-    const parts = raw.split(/[/／]/).map((x) => x.trim()).filter(Boolean);
-    const name = (parts.length ? parts[parts.length - 1] : raw)
-      .replace(/自働/g, "自動")
-      .replace(/設備未設定/g, "NL自動機")
-      .replace(/未設定/g, "NL自動機")
-      .replace(/未入力/g, "NL自動機")
-      .replace(/\s+/g, " ")
-      .trim();
 
-    return name || "NL自動機";
-  }
-
-  function getProductionAnalysis() {
-    const keyword = productionSearch.toLowerCase().trim();
-    const keywords = keyword ? keyword.split(/[\s\u3000]+/).filter(Boolean) : [];
-    const sourceLogs = productionLogs.filter((log) => {
-      if (!keywords.length) return true;
-      const text = [log.machine, log.lineName, log.date, log.time, log.alarmNo, log.message, log.status, log.sourceFile].join(" ").toLowerCase();
-      return keywords.every((k) => text.includes(k));
-    });
-
-    const reportIssues = reports.map((r) => {
-      const message = [r.phenomenon, r.troublePoint, r.why1, r.why2, r.why3, r.action].filter(Boolean).join(" ");
-      const cls = classifyProductionIssue(message);
-      return {
-        source: "保全報告書",
-        date: normalizeDateOnly(r.createdAt || r.troubleDateTime || r.workStartDateTime),
-        machine: r.equipment || r.lineName || "設備名なし",
-        alarmNo: "報告書",
-        message,
-        count: 1,
-        status: r.approvalStatus || "報告",
-        reason: cls.reason,
-        solution: cls.solution,
-        reportId: r.id,
-      };
-    }).filter((r) => r.message);
-
-    const logs = sourceLogs.map((log) => {
-      const cls = classifyProductionIssue(log.message);
-      return { ...log, source: "CSVアラーム", reason: cls.reason, solution: cls.solution };
-    });
-
-    function groupBy(keyGetter) {
-      const map = {};
-      logs.forEach((item) => {
-        const key = keyGetter(item) || "未入力";
-        if (!map[key]) map[key] = { key, count: 0, events: 0, latest: "", samples: [], machines: {}, reason: item.reason, solution: item.solution, alarmNo: item.alarmNo };
-        map[key].count += Number(item.count || 1);
-        map[key].events += 1;
-        const machineKey = cleanMachineName(item.machine || "設備未設定");
-        map[key].machines[machineKey] = (map[key].machines[machineKey] || 0) + 1;
-        if (item.date && item.date > map[key].latest) map[key].latest = item.date;
-        if (map[key].samples.length < 3 && item.message) map[key].samples.push(item.message);
-      });
-      return Object.values(map).map((item) => ({
-        ...item,
-        mainMachine: Object.entries(item.machines).sort((a, b) => b[1] - a[1])[0]?.[0] || "-",
-      }));
-    }
-
-    const alarmRanking = groupBy((x) => `${x.alarmNo} ${x.message}`).sort((a, b) => b.count - a.count || b.events - a.events);
-    const reasonRanking = groupBy((x) => x.reason).sort((a, b) => b.count - a.count || b.events - a.events);
-    const machineRanking = groupBy((x) => x.machine).sort((a, b) => b.count - a.count || b.events - a.events);
-    const dayRanking = groupBy((x) => x.date).sort((a, b) => String(a.key).localeCompare(String(b.key)));
-    const reportMatches = reportIssues.filter((r) => {
-      if (!keywords.length) return true;
-      const t = [r.machine, r.message, r.reason].join(" ").toLowerCase();
-      return keywords.some((k) => t.includes(k));
-    });
-
-    return { logs, alarmRanking, reasonRanking, machineRanking, dayRanking, reportMatches };
-  }
-
-  async function createPlannedWorkFromProduction(issue) {
-    const title = `生産阻害対策：${String(issue.key || issue.reason || "設備問題").slice(0, 34)}`;
-    const detail = [
-      `発生件数：${issue.count || issue.events || 0}`,
-      `主設備：${cleanMachineName(issue.mainMachine || productionMachineName || "-")}`,
-      `分類：${issue.reason || issue.key || "-"}`,
-      `内容：${(issue.samples || [issue.message]).filter(Boolean).join(" / ")}`,
-      `推奨対策：${issue.solution || "原因確認後、恒久対策を設定"}`,
-    ].join("\n");
-    const work = {
-      ...createBlankPlannedWork(todayText()),
-      title,
-      equipment: cleanMachineName(issue.mainMachine || productionMachineName || ""),
-      purpose: "生産阻害要因の改善",
-      detail,
-      owner: "",
-      status: "計画中",
-      progress: 0,
-      risk: "同一アラーム再発・停止時間増加",
-      note: "生産状況ページから自動作成",
-    };
-    const batch = writeBatch(db);
-    const docRef = doc(collection(db, "plannedWorks"));
-    batch.set(docRef, work);
-    batch.set(doc(collection(db, "calendar")), {
-      date: work.date,
-      time: "",
-      title: `計画工事：${work.title}`,
-      detail: work.detail,
-      owner: work.owner,
-      importance: "重要",
-      category: "計画工事",
-      plannedWorkId: docRef.id,
-      image: "",
-    });
-    await batch.commit();
-    await Promise.all([loadPlannedWorks(), loadCalendar()]);
-    setPage("work");
-    alert("計画工事へ展開しました。カレンダーにも登録しました。");
-  }
-
-  function renderProductionCondition() {
-    const normalizeKey = (value) => String(value || "").trim() || "未入力";
-    const normalizeMachineKey = (value) => cleanMachineName(value);
-    const formatHours = (value) => `${Number(value || 0).toFixed(1)}H`;
-    const formatMoney = (value) => `¥${Number(value || 0).toLocaleString()}`;
-
-
-    function csvOccurrenceBucket(date = "", time = "") {
-      const d = normalizeProductionDate(date);
-      const t = String(time || "00:00").trim();
-      const m = t.match(/^(\d{1,2}):(\d{1,2})/);
-      if (!d || !m) return `${d || "日付なし"}|時刻なし`;
-      const hour = String(m[1]).padStart(2, "0");
-      const minute = Math.floor(Number(m[2] || 0) / 5) * 5;
-      return `${d}|${hour}:${String(minute).padStart(2, "0")}`;
-    }
-
-    function makeCsvOccurrenceKey(item) {
-      return [
-        normalizeProductionDate(item.date),
-        cleanMachineName(item.machine || item.lineName || "NL自動機"),
-        item.alarmNo || "-",
-        item.reason || "未分類",
-        csvOccurrenceBucket(item.date, item.time),
-      ].join("|");
-    }
-    const trendTitleMap = {
-      hour: "時間別",
-      day: "日別",
-      month: "月別",
-      year: "年別",
-    };
-
-    function reportDate(report) {
-      return normalizeDateOnly(report.createdAt || report.troubleDateTime || report.workStartDateTime || report.reportCreatedDate);
-    }
-
-    function periodKeyFromDate(date = "", time = "", mode = productionTrendMode) {
-      const d = normalizeDateOnly(date);
-      if (!d) return "日付なし";
-      if (mode === "hour") {
-        const h = String(time || "00:00").slice(0, 2).padStart(2, "0");
-        return `${d} ${h}:00`;
-      }
-      if (mode === "month") return d.slice(0, 7);
-      if (mode === "year") return d.slice(0, 4);
-      return d;
-    }
-
-    function labelFromPeriod(key) {
-      if (!key) return "-";
-      if (productionTrendMode === "hour") return key.replace(/^\d{4}-/, "");
-      if (productionTrendMode === "day") return key.slice(5);
-      return key;
-    }
-
-    function classifyMaintenanceLike(text = "") {
-      const cls = classifyProductionIssue(text);
-      if (cls?.reason && cls.reason !== "その他・未分類") return cls;
-      const t = String(text || "").toLowerCase();
-      const rules = [
-        { reason: "センサー・検出異常", words: ["センサー", "センサ", "検出", "近接", "光電", "リミット"], solution: "センサー清掃、位置調整、I/O確認、配線・コネクタ確認を実施してください。" },
-        { reason: "搬送・位置ズレ", words: ["搬送", "ズレ", "ずれ", "位置", "ワーク", "ガイド", "シュート"], solution: "搬送ガイド、ワーク姿勢、シリンダ速度、ストッパ位置、タイミングを確認してください。" },
-        { reason: "詰まり・供給不良", words: ["詰まり", "供給", "フィーダ", "パーツフィーダ", "未到着"], solution: "パーツフィーダ、レール幅、シュート、異物噛み込み、ワーク流れを確認してください。" },
-        { reason: "摩耗・破損", words: ["摩耗", "破損", "割れ", "欠け", "折れ", "劣化"], solution: "摩耗部品の保全サイクル見直し、定期点検化、予備品登録を実施してください。" },
-        { reason: "電気・配線異常", words: ["電気", "配線", "断線", "接触", "電源", "端子", "リレー"], solution: "端子増し締め、配線導通、I/O、リレー・電源電圧を確認してください。" },
-      ];
-      return rules.find((r) => r.words.some((w) => t.includes(w))) || { reason: "その他・未分類", solution: "発生条件、再現性、過去履歴を確認し、重点監視または計画工事へ展開してください。" };
-    }
-
-    const keywordText = productionSearch.toLowerCase().trim();
-    const keywords = keywordText ? keywordText.split(/[\s\u3000、。,.]+/).filter(Boolean) : [];
-    const matchKeywords = (item) => {
-      if (!keywords.length) return true;
-      const target = [item.source, item.date, item.time, item.machine, item.lineName, item.alarmNo, item.title, item.message, item.reason, item.solution, item.action, item.status].filter(Boolean).join(" ").toLowerCase();
-      return keywords.every((k) => target.includes(k));
-    };
-
-    function productionTimeToMinutes(time = "") {
-      const m = String(time || "").trim().match(/^(\d{1,2}):(\d{1,2})/);
-      if (!m) return null;
-      return Number(m[1]) * 60 + Number(m[2]);
-    }
-
-    function buildCsvStopSessions(rows = []) {
-      // CSVは1回の停止で複数アラームが連続して出るため、
-      // 同じ設備・同じ日に10分以内で続くアラームは「1回の停止」としてまとめます。
-      const sorted = [...rows].sort((a, b) => {
-        const ad = `${a.date || ""} ${a.time || ""}`;
-        const bd = `${b.date || ""} ${b.time || ""}`;
-        return ad.localeCompare(bd);
-      });
-
-      const sessions = [];
-      sorted.forEach((item) => {
-        const minutes = productionTimeToMinutes(item.time);
-        const machine = cleanMachineName(item.machine || item.lineName || "NL自動機");
-        const last = sessions[sessions.length - 1];
-        const sameSession =
-          last &&
-          last.date === item.date &&
-          last.machine === machine &&
-          minutes !== null &&
-          last.lastMinutes !== null &&
-          minutes - last.lastMinutes >= 0 &&
-          minutes - last.lastMinutes <= 10;
-
-        if (!sameSession) {
-          sessions.push({
-            ...item,
-            machine,
-            count: 1,
-            alarmRows: 1,
-            alarmNos: { [item.alarmNo || "-"]: 1 },
-            reasons: { [item.reason || "その他・未分類"]: 1 },
-            samples: item.message ? [item.message] : [],
-            firstTime: item.time || "",
-            lastTime: item.time || "",
-            latest: item.time || "",
-            lastMinutes: minutes,
-          });
-          return;
-        }
-
-        last.alarmRows += 1;
-        last.alarmNos[item.alarmNo || "-"] = (last.alarmNos[item.alarmNo || "-"] || 0) + 1;
-        last.reasons[item.reason || "その他・未分類"] = (last.reasons[item.reason || "その他・未分類"] || 0) + 1;
-        if (item.message && last.samples.length < 5 && !last.samples.includes(item.message)) last.samples.push(item.message);
-        last.lastTime = item.time || last.lastTime;
-        last.latest = item.time || last.latest;
-        last.lastMinutes = minutes;
-        last.message = last.samples[0] || last.message;
-        last.title = `${Object.entries(last.alarmNos).sort((a, b) => b[1] - a[1])[0]?.[0] || ""} ${last.message || "アラーム"}`.trim();
-        last.reason = Object.entries(last.reasons).sort((a, b) => b[1] - a[1])[0]?.[0] || last.reason;
-      });
-
-      return sessions.map((session, index) => ({
-        ...session,
-        id: `${session.id || "csv-session"}-${index}`,
-        count: 1,
-        occurrenceCount: 1,
-        alarmRows: Number(session.alarmRows || 1),
-        alarmRowsLabel: `${Number(session.alarmRows || 1).toLocaleString()}件アラーム`,
-        alarmNo: Object.entries(session.alarmNos || {}).sort((a, b) => b[1] - a[1])[0]?.[0] || session.alarmNo || "-",
-        mainAlarm: Object.entries(session.alarmNos || {}).sort((a, b) => b[1] - a[1])[0]?.[0] || session.alarmNo || "-",
-        mainReason: Object.entries(session.reasons || {}).sort((a, b) => b[1] - a[1])[0]?.[0] || session.reason || "その他・未分類",
-        reason: Object.entries(session.reasons || {}).sort((a, b) => b[1] - a[1])[0]?.[0] || session.reason || "その他・未分類",
-        message: session.samples?.[0] || session.message || "",
-      }));
-    }
-
-    const rawCsvItems = productionLogs.map((log) => {
-      const message = log.message || log.MESSAGE || "";
-      const cls = classifyProductionIssue(message);
-      // 重要：今日/昨日/今週の判定はCSVの「行の日付」を最優先します。
-      // 過去バージョンで date/alarmDate/csvDate にアップロード日が入ったデータが残っていても、
-      // rawDate / DATE があればそちらを使い、createdAt / importedAt / uploadedAt は絶対に使いません。
-      const date = normalizeProductionDate(
-        log.rawDate ||
-        log.DATE ||
-        log["DATE"] ||
-        log.alarmDate ||
-        log.csvDate ||
-        log.date ||
-        ""
-      );
-      const alarmNoRaw = log.alarmNo || log.ALARMNo || log["ALARM No"] || "-";
-      const alarmNo = String(alarmNoRaw || "-").trim().padStart(String(alarmNoRaw || "").trim() && /^\d+$/.test(String(alarmNoRaw).trim()) ? 3 : 1, "0");
-      return {
-        source: "CSVアラーム",
-        id: `csv-${log.id || log.no || Math.random()}`,
-        date,
-        time: log.time || log.TIME || "",
-        machine: cleanMachineName(log.machine || productionMachineName || "NL自動機"),
-        lineName: log.lineName || productionLineName || "NLライン",
-        alarmNo,
-        title: `${alarmNo || ""} ${message || "アラーム"}`.trim(),
-        message,
-        count: 1,
-        alarmCountRaw: toNumber(log.alarmCountRaw ?? log.count, 0),
-        stopHours: 0,
-        repairHours: 0,
-        totalCost: 0,
-        reason: cls.reason,
-        solution: cls.solution,
-        action: "保全報告書・過去トラを確認し、再発条件を整理してください。",
-        status: log.status || "CSV",
-        raw: log,
-      };
-    }).filter((item) => item.date);
-
-    const csvItems = buildCsvStopSessions(rawCsvItems);
-
-    const reportItems = reports.map((report) => {
-      const calc = calculateReport(report);
-      const message = [report.phenomenon, report.troublePoint, report.why1, report.why2, report.why3].filter(Boolean).join(" / ");
-      const action = [report.action, report.recurrencePrevention, report.outflowPrevention].filter(Boolean).join(" / ");
-      const cls = classifyMaintenanceLike(`${message} ${action} ${report.note || ""}`);
-      const date = reportDate(report);
-      return {
-        source: "保全報告書",
-        id: `report-${report.id}`,
-        reportId: report.id,
-        date,
-        time: String(report.workStartDateTime || report.troubleDateTime || "").slice(11, 16),
-        machine: cleanMachineName(report.equipment || report.lineName || "設備名なし"),
-        lineName: report.lineName || report.groupName || "ライン未入力",
-        alarmNo: "報告書",
-        title: report.phenomenon || report.troublePoint || report.action || "保全報告書",
-        message: message || action || report.note || "内容未入力",
-        count: 1,
-        stopHours: Number(calc.stopTimeHours || report.stopTimeHours || 0),
-        repairHours: hoursBetween(report.workStartDateTime, report.workEndDateTime),
-        totalCost: Number(calc.totalCost || report.totalCost || 0),
-        reason: cls.reason,
-        solution: cls.solution,
-        action: action || "処置内容未入力",
-        status: report.approvalStatus || "報告書",
-        raw: report,
-      };
-    });
-
-    const allItems = [...csvItems, ...reportItems].filter(matchKeywords);
-    const csvFiltered = csvItems.filter(matchKeywords);
-    const reportFiltered = reportItems.filter(matchKeywords);
-
-    function groupItems(keyGetter) {
-      const map = {};
-      allItems.forEach((item) => {
-        const key = normalizeKey(keyGetter(item));
-        if (!map[key]) {
-          map[key] = {
-            key,
-            count: 0,
-            events: 0,
-            csvCount: 0,
-            reportCount: 0,
-            stopHours: 0,
-            repairHours: 0,
-            totalCost: 0,
-            machines: {},
-            reasons: {},
-            alarms: {},
-            alarmRows: 0,
-            samples: [],
-            actions: [],
-            solutions: [],
-            latest: "",
-          };
-        }
-        const g = map[key];
-        if (!g._occurrenceKeys) g._occurrenceKeys = new Set();
-        const occurrenceKey = item.source === "CSVアラーム" ? (item.occurrenceKey || item.id) : item.id;
-        const isNewOccurrence = !g._occurrenceKeys.has(occurrenceKey);
-        if (isNewOccurrence) g._occurrenceKeys.add(occurrenceKey);
-        const count = isNewOccurrence ? 1 : 0;
-        g.count += count;
-        g.events += 1;
-        if (item.source === "CSVアラーム") {
-          g.csvCount += count;
-          g.alarmRows += Number(item.alarmRows || 1);
-        }
-        if (item.source === "保全報告書") g.reportCount += count;
-        g.stopHours += Number(item.stopHours || 0);
-        g.repairHours += Number(item.repairHours || 0);
-        g.totalCost += Number(item.totalCost || 0);
-        const machineKey = cleanMachineName(item.machine || item.lineName || "NL自動機");
-        g.machines[machineKey] = (g.machines[machineKey] || 0) + count;
-        g.reasons[item.reason] = (g.reasons[item.reason] || 0) + count;
-        g.alarms[item.alarmNo || "-"] = (g.alarms[item.alarmNo || "-"] || 0) + count;
-        if (item.message && g.samples.length < 5) g.samples.push(item.message);
-        if (item.action && item.action !== "処置内容未入力" && g.actions.length < 4) g.actions.push(item.action);
-        if (item.solution && g.solutions.length < 3) g.solutions.push(item.solution);
-        if (item.date && item.date > g.latest) g.latest = item.date;
-      });
-      return Object.values(map).map((g) => {
-        const { _occurrenceKeys, ...plain } = g;
-        return {
-        ...plain,
-        stopHours: Number(g.stopHours.toFixed(2)),
-        repairHours: Number(g.repairHours.toFixed(2)),
-        totalCost: Math.round(g.totalCost),
-        mainMachine: Object.entries(g.machines).sort((a, b) => b[1] - a[1])[0]?.[0] || "-",
-        mainReason: Object.entries(g.reasons).sort((a, b) => b[1] - a[1])[0]?.[0] || "-",
-        mainAlarm: Object.entries(g.alarms).sort((a, b) => b[1] - a[1])[0]?.[0] || "-",
-        solution: [...new Set(g.solutions)].filter(Boolean)[0] || "発生条件を確認し、計画工事または再発防止へ展開してください。",
-      };
-      });
-    }
-
-    const machineRank = groupItems((x) => normalizeMachineKey(x.machine)).sort((a, b) => b.stopHours - a.stopHours || b.count - a.count);
-    const reasonRank = groupItems((x) => x.reason).sort((a, b) => b.stopHours - a.stopHours || b.count - a.count);
-    const alarmRank = groupItems((x) => `${x.alarmNo} ${x.title || x.message}`).sort((a, b) => b.count - a.count || b.stopHours - a.stopHours);
-    const trendRank = groupItems((x) => periodKeyFromDate(x.date, x.time)).sort((a, b) => String(a.key).localeCompare(String(b.key)));
-    const problemRank = groupItems((x) => x.title || x.message).sort((a, b) => b.count - a.count || b.stopHours - a.stopHours);
-    const actionHistory = reportFiltered.filter((x) => x.action && x.action !== "処置内容未入力").slice(0, 10);
-
-    const totalCount = new Set(csvFiltered.map((x) => x.occurrenceKey || x.id)).size;
-    const totalStop = reportFiltered.reduce((sum, x) => sum + Number(x.stopHours || 0), 0);
-    const totalRepair = reportFiltered.reduce((sum, x) => sum + Number(x.repairHours || 0), 0);
-    const totalCost = reportFiltered.reduce((sum, x) => sum + Number(x.totalCost || 0), 0);
-    const mttr = totalRepair / Math.max(1, reportFiltered.length);
-    const topMachine = machineRank[0];
-    const topReason = reasonRank[0];
-    const urgentProblems = reasonRank.filter((x) => x.count >= 5 || x.stopHours >= 1 || x.reportCount >= 2).length;
-    const maxTrend = Math.max(1, ...trendRank.map((x) => x.count + x.stopHours * 10));
-    const maxMachine = Math.max(1, ...machineRank.map((x) => x.count + x.stopHours * 10));
-    const maxReason = Math.max(1, ...reasonRank.map((x) => x.count + x.stopHours * 10));
-    const maxAlarm = Math.max(1, ...alarmRank.map((x) => x.count));
-
-    function getProductionDailyRange() {
-      const now = parseLocalDate(todayText()) || new Date();
-      const makeRange = (start, end) => ({ start: toLocalDateText(start), end: toLocalDateText(end) });
-
-      if (productionDailyPeriod === "yesterday") {
-        const d = new Date(now);
-        d.setDate(d.getDate() - 1);
-        return makeRange(d, d);
-      }
-
-      if (productionDailyPeriod === "week") {
-        const start = new Date(now);
-        const day = start.getDay();
-        const diffToMonday = day === 0 ? -6 : 1 - day;
-        start.setDate(start.getDate() + diffToMonday);
-        const end = new Date(start);
-        end.setDate(start.getDate() + 6);
-        return makeRange(start, end);
-      }
-
-      if (productionDailyPeriod === "month") {
-        const start = new Date(now.getFullYear(), now.getMonth(), 1);
-        const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-        return makeRange(start, end);
-      }
-
-      if (productionDailyPeriod === "year") {
-        const start = new Date(now.getFullYear(), 0, 1);
-        const end = new Date(now.getFullYear(), 11, 31);
-        return makeRange(start, end);
-      }
-
-      if (productionDailyPeriod === "custom") {
-        return {
-          start: productionDailyStart || todayText(),
-          end: productionDailyEnd || productionDailyStart || todayText(),
-        };
-      }
-
-      return { start: todayText(), end: todayText() };
-    }
-
-    const dailyRange = getProductionDailyRange();
-    const dailyPeriodLabelMap = {
-      today: "今日",
-      yesterday: "昨日",
-      week: "今週",
-      month: "今月",
-      year: "今年",
-      custom: "任意期間",
-    };
-    const dailyPeriodLabel = dailyPeriodLabelMap[productionDailyPeriod] || "今日";
-    const dailyMachineOptions = [...new Set(
-      allItems
-        .map((item) => cleanMachineName(item.machine || item.lineName || "設備未設定"))
-        .filter((name) => name && name !== "未入力" && name !== "設備未設定")
-    )].sort((a, b) => a.localeCompare(b, "ja"));
-
-    const todayItemsBase = allItems.filter((item) => {
-      const d = normalizeProductionDate(item.date);
-      return d && d >= dailyRange.start && d <= dailyRange.end;
-    });
-
-    const todayItems = todayItemsBase.filter((item) => {
-      if (productionDailyMachine === "all") return true;
-      return cleanMachineName(item.machine || item.lineName || "設備未設定") === productionDailyMachine;
-    });
-
-    const todayMachineMap = {};
-    todayItems.forEach((item) => {
-      const key = cleanMachineName(item.machine || item.lineName || "設備未設定");
-      if (!todayMachineMap[key]) {
-        todayMachineMap[key] = { key, count: 0, stopHours: 0, totalCost: 0, alarmRows: 0, reasons: {}, latest: "" };
-      }
-      const row = todayMachineMap[key];
-      if (!row._occurrenceKeys) row._occurrenceKeys = new Set();
-      const occurrenceKey = item.source === "CSVアラーム" ? (item.occurrenceKey || item.id) : item.id;
-      const isNewOccurrence = !row._occurrenceKeys.has(occurrenceKey);
-      if (isNewOccurrence) row._occurrenceKeys.add(occurrenceKey);
-      const count = isNewOccurrence ? 1 : 0;
-      row.count += count;
-      row.alarmRows += Number(item.alarmRows || (item.source === "CSVアラーム" ? 1 : 0));
-      row.stopHours += Number(item.stopHours || 0);
-      row.totalCost += Number(item.totalCost || 0);
-      row.reasons[item.reason || "未分類"] = (row.reasons[item.reason || "未分類"] || 0) + count;
-      if (item.time && item.time > row.latest) row.latest = item.time;
-    });
-    const todayMachineRank = Object.values(todayMachineMap)
-      .map((row) => {
-        const { _occurrenceKeys, ...plain } = row;
-        return {
-        ...plain,
-        mainReason: Object.entries(row.reasons).sort((a, b) => b[1] - a[1])[0]?.[0] || "-",
-      };
-      })
-      .sort((a, b) => b.count - a.count || b.stopHours - a.stopHours)
-      .slice(0, 10);
-    const todayMaxCount = Math.max(1, ...todayMachineRank.map((x) => Number(x.count || 0)));
-
-    const suddenRepairCount = reportFiltered.filter((report) => {
-      const text = `${report.maintenanceType || ""} ${report.reportType || ""} ${report.title || ""} ${report.note || ""}`;
-      return !text.includes("計画") && !text.includes("定期");
-    }).length;
-    const plannedWorkCount = plannedWorks.length;
-    const completedPlannedWorkCount = plannedWorks.filter((work) => String(work.status || "").includes("完了")).length;
-    const recurringProblemCount = reasonRank.filter((item) => item.reportCount >= 2 || item.count >= 3).length;
-    const plannedRate = Math.round((plannedWorkCount / Math.max(1, plannedWorkCount + suddenRepairCount)) * 100);
-    const maintenanceMaturity = plannedRate >= 75
-      ? "Level 4 AI予知保全"
-      : plannedRate >= 50
-        ? "Level 3 計画保全"
-        : plannedRate >= 25
-          ? "Level 2 改善活動"
-          : "Level 1 突発対応";
-    const chronicThemes = reasonRank
-      .filter((item) => item.count >= 2 || item.stopHours >= 1 || item.reportCount >= 1)
-      .slice(0, 4);
-
-    function starText(level = 1) {
-      const n = Math.max(1, Math.min(5, Number(level || 1)));
-      return "★".repeat(n) + "☆".repeat(5 - n);
-    }
-
-    function impactLevel(item = {}) {
-      const count = Number(item.count || 0);
-      const hours = Number(item.stopHours || 0);
-      const reports = Number(item.reportCount || 0);
-      if (hours >= 10 || count >= 6 || reports >= 6) return 5;
-      if (hours >= 5 || count >= 4 || reports >= 4) return 4;
-      if (hours >= 2 || count >= 2 || reports >= 2) return 3;
-      return 2;
-    }
-
-    function priorityLevel(item = {}) {
-      const impact = impactLevel(item);
-      const repeat = Number(item.count || 0) >= 3 || Number(item.reportCount || 0) >= 2 ? 1 : 0;
-      return Math.max(1, Math.min(5, impact + repeat));
-    }
-
-    function estimatedRepeatCount(item = {}) {
-      const count = Math.max(0, Number(item.count || 0));
-      const reports = Math.max(0, Number(item.reportCount || 0));
-      if (reports >= 2) return Math.max(0, reports - 1);
-      return Math.max(0, Math.min(count - 1, Math.round(count * 0.7)));
-    }
-
-    const topStopReasonsByHours = sortByRankMode(reasonRank, "hours").slice(0, 5);
-    const maxStopReasonHours = Math.max(1, ...topStopReasonsByHours.map((x) => Number(x.stopHours || 0)));
-
-    const makeScore = (x) => Number((x.count + x.stopHours * 10 + x.reportCount * 3).toFixed(1));
-
-    const rankModeInfo = {
-      count: { label: "発生回数", unit: "回", icon: "🔴", help: "CSVアラームと保全報告書の発生件数です。多いほど繰り返し止めている問題です。" },
-      hours: { label: "停止時間", unit: "H", icon: "⏰", help: "保全報告書から集計した停止時間です。長いほど生産への影響が大きい問題です。" },
-      reports: { label: "報告書件数", unit: "件", icon: "📝", help: "保全修理報告書として残っている件数です。過去処置と再発傾向を確認します。" },
-      repeat: { label: "再発回数", unit: "回", icon: "🔁", help: "同じ系統の問題が繰り返し出ている回数です。計画工事へ変えるべきテーマを見つけます。" },
-    };
-
-    function getRankValue(x, mode = productionRankMode) {
-      if (mode === "hours") return Number(x.stopHours || 0);
-      if (mode === "reports") return Number(x.reportCount || 0);
-      if (mode === "repeat") return estimatedRepeatCount(x);
-      return Number(x.count || 0);
-    }
-
-    function formatRankValue(value, mode = productionRankMode) {
-      if (mode === "hours") return `${Number(value || 0).toFixed(1)}H`;
-      return `${Number(value || 0).toLocaleString()}${rankModeInfo[mode]?.unit || ""}`;
-    }
-
-    function sortByRankMode(list, mode = productionRankMode) {
-      return [...list].sort((a, b) => getRankValue(b, mode) - getRankValue(a, mode) || b.stopHours - a.stopHours || b.count - a.count);
-    }
-
-    function rankDescription(mode = productionRankMode) {
-      const info = rankModeInfo[mode] || rankModeInfo.count;
-      return `${info.icon} ${info.label}順で表示中。${info.help} 棒グラフ右側の単位は「${info.unit}」です。`;
-    }
-
-    const selectedMachineRank = productionSelectedMachine === "all" ? machineRank : machineRank.filter((x) => normalizeMachineKey(x.key) === productionSelectedMachine);
-    const machineFilteredItems = productionSelectedMachine === "all" ? allItems : allItems.filter((x) => normalizeMachineKey(x.machine) === productionSelectedMachine);
-    const machineReasonRank = groupItems((x) => x.reason).filter((g) => productionSelectedMachine === "all" || machineFilteredItems.some((i) => normalizeKey(i.reason) === g.key)).sort((a, b) => getRankValue(b) - getRankValue(a));
-    const sortedMachineRank = sortByRankMode(selectedMachineRank);
-    const sortedReasonRank = sortByRankMode(reasonRank);
-    const sortedAlarmRank = sortByRankMode(alarmRank, productionRankMode === "hours" || productionRankMode === "reports" || productionRankMode === "repeat" ? productionRankMode : "count");
-    const rankSource = productionRankTarget === "reason" ? sortedReasonRank : productionRankTarget === "alarm" ? sortedAlarmRank : sortedMachineRank;
-    const maxRankValue = Math.max(1, ...rankSource.map((x) => getRankValue(x)));
-
-    function aiAnswerForProduction(questionText = productionAiQuestion) {
-      const q = String(questionText || "").trim();
-      if (!q) {
-        setProductionAiAnswer("質問を入力してください。例：一番生産を止めている設備は？ / センサー異常の対策は？ / 似ている保全報告書を見せて");
-        return;
-      }
-      const qKeys = q.toLowerCase().split(/[\s\u3000、。,.]+/).filter(Boolean);
-      const related = allItems
-        .map((item) => {
-          const text = [item.machine, item.lineName, item.alarmNo, item.title, item.message, item.reason, item.action, item.solution].join(" ").toLowerCase();
-          const hit = qKeys.filter((k) => text.includes(k)).length;
-          return { ...item, hit };
-        })
-        .filter((item) => item.hit > 0)
-        .sort((a, b) => b.hit - a.hit || b.stopHours - a.stopHours || b.count - a.count);
-      const base = related.length ? related : allItems.slice().sort((a, b) => (b.stopHours + b.count) - (a.stopHours + a.count)).slice(0, 8);
-      const relatedReasons = groupItems((x) => x.reason).filter((g) => base.some((i) => i.reason === g.key)).sort((a, b) => makeScore(b) - makeScore(a));
-      const r0 = relatedReasons[0] || topReason;
-      const similarReports = reportFiltered.filter((r) => !r0 || r.reason === r0.key || qKeys.some((k) => [r.machine, r.message, r.action].join(" ").toLowerCase().includes(k))).slice(0, 5);
-      const answer = [
-        "🤖 生産・停止要因AI 分析結果",
-        "",
-        `質問：${q}`,
-        "",
-        `最優先テーマ：${r0?.key || "-"}`,
-        `影響度：COUNT ${r0?.count || 0} / 停止 ${formatHours(r0?.stopHours || 0)} / 報告書 ${r0?.reportCount || 0}件`,
-        `主設備：${cleanMachineName(r0?.mainMachine || "-")}`,
-        "",
-        "推定原因：",
-        `・${r0?.samples?.[0] || "CSVアラームと保全報告書の発生傾向を確認してください。"}`,
-        "",
-        "推奨対策：",
-        `・${r0?.solution || "発生条件を確認し、暫定対策と恒久対策を分けて管理してください。"}`,
-        "・同じ原因の保全報告書を確認し、処置内容を標準化してください。",
-        "・COUNTが多い場合は計画工事へ展開し、完了日と担当者を設定してください。",
-        "",
-        "似ている過去対応：",
-        ...(similarReports.length ? similarReports.map((r, i) => `${i + 1}. ${r.date || "日付なし"} / ${r.machine} / ${r.message} / 処置：${r.action || "未入力"}`) : ["・該当する保全報告書はまだ少ないため、今回の処置を必ず報告書へ残してください。"]),
-      ].join("\n");
-      setProductionAiAnswer(answer);
-    }
-
-    function BarRow({ label, value, max, sub, color = "blue" }) {
-      const pct = Math.min(100, Math.round((Number(value || 0) / Math.max(1, Number(max || 1))) * 100));
-      const cls = color === "red" ? "red" : color === "orange" ? "orange" : "";
-      return (
-        <div className="productionBarRow" style={{ gridTemplateColumns: "260px 1fr 130px" }}>
-          <div><b>{label}</b><br /><small>{sub}</small></div>
-          <div className="productionBarBg"><div className={`productionBarFill ${cls}`} style={{ width: `${pct}%` }} /></div>
-          <strong>{value}</strong>
-        </div>
-      );
-    }
-
-    function DetailedRankRow({ item, index, max, color = "red", target = productionRankTarget }) {
-      const value = getRankValue(item);
-      const pct = Math.min(100, Math.round((Number(value || 0) / Math.max(1, Number(max || 1))) * 100));
-      const cls = color === "red" ? "red" : color === "orange" ? "orange" : "";
-      const name = item.key || "未分類";
-      const targetLabel = target === "reason" ? "停止要因" : target === "alarm" ? "アラーム" : "設備";
-      return (
-        <div className="productionDetailBarRow">
-          <div className={`productionRankNo ${index < 3 ? "top" : ""}`}>No.{index + 1}</div>
-          <div className="productionRankName">
-            <b>{name}</b>
-            <small>{targetLabel}別 / 主設備 {cleanMachineName(item.mainMachine || name)} / 主因 {item.mainReason || "-"}</small>
-            <div className="productionRankChips">
-              <span className="productionRankChip">🔴 停止回数 {Number(item.count || 0).toLocaleString()}回</span>
-              <span className="productionRankChip">⏰ 停止 {formatHours(item.stopHours || 0)}</span>
-              <span className="productionRankChip">📝 報告書 {item.reportCount || 0}件</span>
-              <span className="productionRankChip">🔁 再発 {estimatedRepeatCount(item)}回</span>
-              <span className="productionRankChip">⭐ 優先度 {starText(priorityLevel(item))}</span>
-            </div>
-          </div>
-          <div className="productionBarBg detail"><div className={`productionBarFill ${cls}`} style={{ width: `${pct}%` }} /></div>
-          <div className="productionRankValue">{formatRankValue(value)}<span>{rankModeInfo[productionRankMode]?.label || "値"}</span></div>
-        </div>
-      );
-    }
-
-    return (
-      <>
-        <div className="tableWrap productionHero">
-          <div className="header">
-            <div>
-              <h1>📊 生産分析・改善AIセンター</h1>
-              <p>CSVアラーム、保全修理報告書、計画工事を1つに統合し、突発対応を減らすための原因・停止時間・改善優先度を見える化します。</p>
-            </div>
-            <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
-              <label className="primaryButton" style={{ cursor: "pointer" }}>
-                📥 CSV取込
-                <input type="file" accept=".csv" multiple onChange={handleProductionCsvUpload} style={{ display: "none" }} />
-              </label>
-              <button type="button" className="deleteButton" onClick={clearAllProductionLogs}>🗑 CSV全削除</button>
-              <button type="button" className="primaryButton" onClick={loadProductionLogs}>🔄 再読込</button>
-            </div>
-          </div>
-          <div className="productionControlGrid">
-            <label>🏭 対象設備<input value={productionMachineName} onChange={(e) => setProductionMachineName(e.target.value)} placeholder="例：A05自動機 / TPS05 / プレスかしめ機" /></label>
-            <label>🏗 ライン<input value={productionLineName} onChange={(e) => setProductionLineName(e.target.value)} placeholder="例：NLライン / 76-060" /></label>
-            <label>🔍 検索・絞り込み<input value={productionSearch} onChange={(e) => setProductionSearch(e.target.value)} placeholder="例：センサー ピーススライド 76-060 停止" /></label>
-          </div>
-        </div>
-
-        <div className="tableWrap kaizenMissionBox">
-          <h2>🎯 保全改革ダッシュボード</h2>
-          <p className="kaizenMissionText">突発工事を減らし、計画工事中心の保全体制へ移行する。</p>
-          <p>保全は機械を修理する仕事だけではなく、機械を壊さない仕組みを作る仕事です。保全修理報告書とCSVアラームから、繰り返し止めている問題を見つけ、計画工事へ変えていきます。</p>
-          <div className="kaizenFlowGrid">
-            <div className="kaizenFlowCard">
-              <h3>現在：突発対応が多い状態</h3>
-              <p>アラーム発生 → 現場停止 → 保全が呼ばれる → 応急処置 → 同じ問題が再発。</p>
-            </div>
-            <div className="kaizenArrow">→</div>
-            <div className="kaizenFlowCard target">
-              <h3>目標：計画工事中心の保全</h3>
-              <p>問題をランキング化 → 原因を整理 → 計画工事へ登録 → 再発を減らす → 保全時間を取り戻す。</p>
-            </div>
-          </div>
-        </div>
-
-        <div className="maintenanceMaturityHero">
-          <div className="maturityPanel current">
-            <span>現在</span>
-            <strong>Level 1<br />🔥 突発対応中心</strong>
-            <small>機械が止まってから保全が呼ばれ、応急処置で復旧する状態です。</small>
-          </div>
-          <div className="maturityPanel goal">
-            <span>目標</span>
-            <strong>Level 3<br />📅 計画工事中心</strong>
-            <small>慢性問題をランキング化し、計画工事へ登録して再発を減らす状態を目指します。</small>
-          </div>
-        </div>
-
-        <div className="maintenanceGoalTable">
-          <div className="goalMetric"><span>🔥 突発工事</span><strong>{suddenRepairCount}件</strong><small>目標：5件以下</small></div>
-          <div className="goalMetric"><span>📅 計画工事</span><strong>{plannedWorkCount}件</strong><small>目標：15件以上</small></div>
-          <div className="goalMetric"><span>⏰ 機械停止時間</span><strong>{formatHours(totalStop)}</strong><small>目標：10H以下</small></div>
-          <div className="goalMetric"><span>🔁 再発テーマ</span><strong>{recurringProblemCount}件</strong><small>目標：0件</small></div>
-        </div>
-
-        <div className="kaizenKpiGrid">
-          <div className="kaizenKpiCard danger"><span>🔥 突発対応の量</span><strong>{suddenRepairCount}件</strong><small>保全修理報告書から集計</small></div>
-          <div className="kaizenKpiCard warn"><span>🛠 保全が取られた時間</span><strong>{formatHours(totalRepair)}</strong><small>修理・確認に使った工数</small></div>
-          <div className="kaizenKpiCard danger"><span>⏱ 機械停止時間</span><strong>{formatHours(totalStop)}</strong><small>止まっている時間を重点対策</small></div>
-          <div className="kaizenKpiCard warn"><span>🔁 再発テーマ</span><strong>{recurringProblemCount}件</strong><small>繰り返し発生・停止時間大</small></div>
-          <div className="kaizenKpiCard good"><span>📅 計画工事登録</span><strong>{plannedWorkCount}件</strong><small>突発から計画へ移行中</small></div>
-          <div className="kaizenKpiCard good"><span>📈 保全成熟度</span><strong className="kaizenMaturity">{maintenanceMaturity}</strong><small>計画工事率 {plannedRate}%</small></div>
-        </div>
-
-        <div className="tableWrap">
-          <h2>🔥 工場を止めている原因 TOP5</h2>
-          <p>停止時間が長い問題を優先して表示します。ここに出る問題を潰すことで、突発対応を減らし、計画保全へ移行できます。</p>
-          <div className="stopReasonTop v71">
-            {topStopReasonsByHours.length === 0 && <p>保全修理報告書またはCSVデータがまだありません。</p>}
-            {topStopReasonsByHours.map((item, index) => (
-              <div className="stopReasonRow v71" key={item.key}>
-                <div className={`productionRankNo ${index < 3 ? "top" : ""}`}>No.{index + 1}</div>
-                <div className="stopReasonName">
-                  <b>{item.key}</b>
-                  <small>主設備：{cleanMachineName(item.mainMachine)} / 発生 {Number(item.count || 0).toLocaleString()}回 / 報告書 {item.reportCount || 0}件</small>
-                </div>
-                <div className="productionBarBg detail"><div className="productionBarFill red" style={{ width: `${Math.min(100, (Number(item.stopHours || 0) / maxStopReasonHours) * 100)}%` }} /></div>
-                <div className="stopReasonValue"><strong>{formatHours(item.stopHours || 0)}</strong><small>停止時間</small></div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="tableWrap">
-          <h2>🔁 慢性問題・重点改善テーマ</h2>
-          <p>保全修理報告書とCSVアラームをまとめ、繰り返し発生している問題を自動で整理します。ここに出るものを計画工事へ変えていくのが一番重要です。</p>
-          <div className="chronicThemeGrid">
-            {chronicThemes.length === 0 && <p>慢性問題の候補はまだありません。</p>}
-            {chronicThemes.map((issue, index) => (
-              <div key={issue.key} className={`chronicThemeCard ${index >= 3 ? "low" : index >= 2 ? "medium" : ""}`}>
-                <div className="chronicThemeHeader">
-                  <div className="chronicThemeTitle">
-                    <span className="chronicThemeNo">{index === 0 ? "🥇" : index === 1 ? "🥈" : index === 2 ? "🥉" : `No.${index + 1}`}</span>
-                    <span>No.{index + 1} {issue.key}</span>
-                  </div>
-                </div>
-
-                <div className="chronicSimpleTable">
-                  <span>発生回数</span><strong>{Number(issue.count || 0).toLocaleString()}回</strong>
-                  <span>停止時間</span><strong>{formatHours(issue.stopHours || 0)}</strong>
-                  <span>再発回数</span><strong>{estimatedRepeatCount(issue).toLocaleString()}回</strong>
-                  <span>対象設備</span><strong>{cleanMachineName(issue.mainMachine)}</strong>
-                </div>
-
-                <div className="chronicStarBlock">
-                  <span>影響度</span><strong className="chronicStars">{starText(impactLevel(issue))}</strong>
-                  <span>改善優先度</span><strong className="chronicStars">{starText(priorityLevel(issue))}</strong>
-                </div>
-
-                <p className="chronicTextBlock"><b>代表内容：</b>{issue.samples?.[0] || "-"}</p>
-                <p className="chronicTextBlock"><b>過去処置：</b>{issue.actions?.[0] || "処置実績を保全報告書へ登録してください。"}</p>
-                <p className="chronicTextBlock"><b>対策方向：</b>{issue.solution}</p>
-
-                <div className="chronicActionFooter">
-                  <button className="primaryButton" onClick={() => createPlannedWorkFromProduction(issue)}><Hammer size={16} /> 計画工事へ展開</button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="tableWrap">
-          <h2>📅 設備別異常件数</h2>
-          <p>選択した期間の問題を設備ごとに分けて表示します。右端は件数、下段は停止時間・費用・主原因です。</p>
-
-          <div className="productionTrendToolbar" style={{ marginTop: "10px" }}>
-            {[
-              ["today", "📅 今日"],
-              ["yesterday", "📅 昨日"],
-              ["week", "📅 今週"],
-              ["month", "📅 今月"],
-              ["year", "📅 今年"],
-              ["custom", "📅 任意期間"],
-            ].map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={productionDailyPeriod === key ? "active" : ""}
-                onClick={() => setProductionDailyPeriod(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {productionDailyPeriod === "custom" && (
-            <div className="reportGrid" style={{ marginBottom: "14px" }}>
-              <label>開始日<input type="date" value={productionDailyStart} onChange={(e) => setProductionDailyStart(e.target.value)} /></label>
-              <label>終了日<input type="date" value={productionDailyEnd} onChange={(e) => setProductionDailyEnd(e.target.value)} /></label>
-            </div>
-          )}
-
-          <div className="reportGrid" style={{ marginBottom: "14px" }}>
-            <label>🏭 設備選択
-              <select value={productionDailyMachine} onChange={(e) => setProductionDailyMachine(e.target.value)}>
-                <option value="all">全設備</option>
-                {dailyMachineOptions.map((machine) => (
-                  <option key={machine} value={machine}>{machine}</option>
-                ))}
-              </select>
-            </label>
-            <label>📊 表示内容
-              <select value={productionRankMode} onChange={(e) => setProductionRankMode(e.target.value)}>
-                <option value="count">停止回数・件数</option>
-                <option value="hours">停止時間(H)</option>
-                <option value="reports">報告書件数</option>
-                <option value="repeat">再発回数</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="productionRankExplain">
-            <div><b>表示期間</b><br />{dailyPeriodLabel}：{dailyRange.start} ～ {dailyRange.end}</div>
-            <div><b>対象設備</b><br />{productionDailyMachine === "all" ? "全設備" : productionDailyMachine}</div>
-            <div><b>件数</b><br />CSVは10分以内の連続アラームを1回の停止として集計します。</div>
-            <div><b>主原因</b><br />その設備で一番多かった停止要因・不具合内容です。</div>
-          </div>
-
-          {todayMachineRank.length === 0 && <p>{dailyPeriodLabel}・{productionDailyMachine === "all" ? "全設備" : productionDailyMachine} のCSVアラームまたは保全報告書データはまだありません。</p>}
-          {todayMachineRank.map((machine, index) => (
-            <div key={machine.key} className="productionDetailBarRow">
-              <div className={`productionRankNo ${index < 3 ? "top" : ""}`}>No.{index + 1}</div>
-              <div className="productionRankName">
-                <b>{machine.key}</b>
-                <small>主原因 {machine.mainReason} / 最新 {machine.latest || "-"}</small>
-                <div className="productionRankChips">
-                  <span className="productionRankChip">⏰ 停止 {formatHours(machine.stopHours)}</span>
-                  <span className="productionRankChip">🔁 再発 {Math.max(0, Number(machine.count || 0) - 1)}回</span>
-                  <span className="productionRankChip">🚨 アラーム {Number(machine.alarmRows || machine.count || 0).toLocaleString()}件</span>
-                </div>
-              </div>
-              <div className="productionBarBg detail"><div className="productionBarFill red" style={{ width: `${Math.min(100, (machine.count / todayMaxCount) * 100)}%` }} /></div>
-              <div className="productionRankValue">{Number(machine.count || 0).toLocaleString()}<span>発生回数</span></div>
-            </div>
-          ))}
-        </div>
-
-        <div className="productionAiShell" style={{ marginTop: "16px" }}>
-          <div className="tableWrap">
-            <h2>🤖 AI設備診断・推奨対策</h2>
-            <p>保全報告書とCSVアラームを同時に検索し、原因・対策・類似事例・計画工事候補を整理します。</p>
-            <textarea value={productionAiQuestion} onChange={(e) => setProductionAiQuestion(e.target.value)} placeholder="例：A05自動機で一番悪い問題は？ / 突発工事を減らすには？ / 計画工事にするべき問題は？" />
-            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", marginTop: "10px" }}>
-              <button className="primaryButton" onClick={() => aiAnswerForProduction()}><Bot size={16} /> AI分析</button>
-              {[
-                "一番生産を止めている問題は？",
-                "似ている保全報告書を見せて",
-                "計画工事にするべき問題は？",
-                "対策しても再発する原因は？",
-              ].map((q) => <button key={q} type="button" onClick={() => { setProductionAiQuestion(q); aiAnswerForProduction(q); }}>{q}</button>)}
-            </div>
-          </div>
-          <div className="tableWrap"><h2>📌 AI回答・推奨対策</h2><div className="aiAnswerBox">{productionAiAnswer}</div></div>
-        </div>
-
-        <div className="tableWrap">
-          <h2>🏆 生産阻害ランキング</h2>
-          <p>設備・停止要因・アラームを分けて、発生回数・停止時間・再発回数・報告書件数で確認できます。突発工事を減らすため、何を先に計画工事へ変えるべきかを判断します。</p>
-          <div className="productionRankToolbar">
-            {[
-              { key: "machine", label: "🏭 設備別" },
-              { key: "reason", label: "⚠️ 停止要因別" },
-              { key: "alarm", label: "🚨 アラーム別" },
-            ].map((item) => <button key={item.key} type="button" className={productionRankTarget === item.key ? "active" : ""} onClick={() => setProductionRankTarget(item.key)}>{item.label}</button>)}
-            {[
-              { key: "count", label: "🔴 停止回数" },
-              { key: "hours", label: "⏰ 停止時間" },
-              { key: "reports", label: "📝 報告書件数" },
-              { key: "repeat", label: "🔁 再発回数" },
-            ].map((item) => <button key={item.key} type="button" className={productionRankMode === item.key ? "active" : ""} onClick={() => setProductionRankMode(item.key)}>{item.label}</button>)}
-            <select value={productionSelectedMachine} onChange={(e) => setProductionSelectedMachine(e.target.value)}>
-              <option value="all">全設備を表示</option>
-              {machineRank.map((m) => <option key={m.key} value={m.key}>{m.key}</option>)}
-            </select>
-          </div>
-          <div className="productionRankExplain">
-            <div>{rankDescription(productionRankMode)}</div>
-            <div>🏭 設備別：どの機械が生産を止めているか確認します。</div>
-            <div>⚠️ 停止要因別：搬送・センサー・詰まりなど原因別に改善テーマを決めます。</div>
-            <div>🚨 アラーム別：CSVから実際に多いアラームを確認します。</div>
-          </div>
-          <div className="rankHintGrid">
-            <div>🔴 発生回数：同じトラブルが何回出ているか。</div>
-            <div>⏰ 停止時間：生産を止めた時間。最優先で減らします。</div>
-            <div>🔁 再発回数：応急処置で終わっている可能性が高いテーマ。</div>
-            <div>📅 計画工事候補：再発を止めるために予定化するテーマ。</div>
-          </div>
-          <div className="productionGraphCard">
-            <h3>{productionRankTarget === "reason" ? "⚠️ 停止要因別" : productionRankTarget === "alarm" ? "🚨 アラーム別" : "🏭 設備別"} TOP10 - {rankModeInfo[productionRankMode]?.label}</h3>
-            {rankSource.slice(0, 10).map((x, index) => <DetailedRankRow key={`${productionRankTarget}-${x.key}`} item={x} index={index} max={maxRankValue} color={productionRankTarget === "reason" ? "orange" : productionRankTarget === "alarm" ? "blue" : "red"} target={productionRankTarget} />)}
-          </div>
-          <div className="machineBreakdownGrid">
-            {sortByRankMode(machineRank).slice(0, 6).map((machine) => {
-              const itemsForMachine = allItems.filter((item) => normalizeMachineKey(item.machine) === machine.key);
-              const reasonsForMachine = Object.values(itemsForMachine.reduce((acc, item) => {
-                const key = normalizeKey(item.reason);
-                if (!acc[key]) acc[key] = { key, count: 0, stopHours: 0, totalCost: 0 };
-                acc[key].count += item.source === "CSVアラーム" ? Math.max(1, Number(item.count || 1)) : 1;
-                acc[key].stopHours += Number(item.stopHours || 0);
-                acc[key].totalCost += Number(item.totalCost || 0);
-                return acc;
-              }, {})).sort((a, b) => b.count - a.count).slice(0, 4);
-              return (
-                <div className="machineBreakdownCard" key={machine.key}>
-                  <h3>🏭 {machine.key}</h3>
-                  <p><b>停止回数：</b>{Number(machine.count || 0).toLocaleString()}回 / <b>停止時間：</b>{formatHours(machine.stopHours || 0)} / <b>再発：</b>{estimatedRepeatCount(machine)}回</p>
-                  <p><b>主原因：</b>{machine.mainReason || "-"} / <b>最新：</b>{machine.latest || "-"}</p>
-                  {reasonsForMachine.map((r) => (
-                    <div className="machineMiniRow" key={r.key}>
-                      <div><b>{r.key}</b><br /><small>停止 {formatHours(r.stopHours)} / 発生 {Number(r.count || 0).toLocaleString()}回</small></div>
-                      <strong>{Number(r.count || 0).toLocaleString()}回</strong>
-                    </div>
-                  ))}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="tableWrap">
-          <h2>🛠 改善候補・計画工事連携</h2>
-          <p>ここは改善テーマ候補です。件数・停止時間・過去処置から優先順位を決め、必要なものは計画工事へ展開できます。</p>
-          <div className="productionIssueGrid">
-            {reasonRank.slice(0, 12).map((issue, index) => (
-              <div key={issue.key} className={`productionIssueCard ${index < 3 ? "" : index < 7 ? "medium" : "low"}`}>
-                <b>No.{index + 1}</b>
-                <h3>{issue.key}</h3>
-                <p><b>影響：</b>COUNT {issue.count} / 停止 {formatHours(issue.stopHours)} / 報告書 {issue.reportCount}件</p>
-                <p><b>主設備：</b>{cleanMachineName(issue.mainMachine)}</p>
-                <p><b>代表内容：</b>{issue.samples?.[0] || "-"}</p>
-                <p><b>過去処置：</b>{issue.actions?.[0] || "保全報告書へ処置内容を登録してください。"}</p>
-                <p><b>推奨対策：</b>{issue.solution}</p>
-                <button className="primaryButton" onClick={() => createPlannedWorkFromProduction(issue)}><Hammer size={16} /> 計画工事へ展開</button>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="tableWrap">
-          <h2>📚 似ている過去トラ・処置実績</h2>
-          <p>保全修理報告書から、実際に何をして直したかを確認できます。</p>
-          {actionHistory.length === 0 && <p>検索条件に合う処置実績がまだありません。</p>}
-          {actionHistory.map((item, index) => (
-            <div key={item.id || index} className="calendarEditCard" style={{ cursor: "pointer" }} onClick={() => setPage("report")}>
-              <b>{item.date || "日付なし"} / {item.machine} / {item.reason}</b>
-              <h3>{item.title}</h3>
-              <p><b>現象：</b>{item.message}</p>
-              <p><b>処置：</b>{item.action}</p>
-              <p><b>停止：</b>{formatHours(item.stopHours)} / <b>修理：</b>{formatHours(item.repairHours)} / <b>再発防止の参考処置</b></p>
-            </div>
-          ))}
-        </div>
-      </>
-    );
-  }
 
 
   function renderMiyamaAi() {
@@ -17421,7 +15826,7 @@ Requirements:
           </select>
         </label> : <p>{en ? "No matching card. Try a different name or clear the filters." : "該当するカルテがありません。検索語を変更するか、絞り込みを解除してください。"}</p>}
         <p style={{ fontSize: 13 }}>{en ? "The open card below changes only when you select equipment." : "下のカルテは、設備を選択すると切り替わります。"}</p>
-        <EquipmentQr machine={equipmentPilot} language={appLanguage} />
+        <EquipmentQr key={equipmentPilot} machine={equipmentPilot} language={appLanguage} />
         {canWriteReports && (equipmentIncident?.machine === equipmentPilot ? renderEquipmentIncident(en, history) : equipmentIncident ? (
           <button type="button" className="primaryButton" style={{ marginBottom: 12 }}
             onClick={() => { setEquipmentPilot(equipmentIncident.machine); }}>
