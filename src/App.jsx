@@ -3,7 +3,7 @@ import { calculateReport } from "./utils/reportCalculations";
 import { writeReportWorkbook } from "./utils/reportWorkbook";
 import { groupMaintenanceRows } from "./utils/maintenanceGroups";
 import { toLocalDateText, parseLocalDate, normalizeDateTime, normalizeDateOnly, reportPeriodDate, equipmentHistoryDate } from "./utils/reportDates";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 // V14: 日本語IME対応、設備選択、日付入力補正、次回実施日・残り日数の即時計算を安定化。
 import * as XLSX from "xlsx";
 import QRCode from "qrcode";
@@ -24,8 +24,6 @@ import {
   Printer,
   Download,
   Link2,
-  ShieldCheck,
-  AlertTriangle,
   BarChart3,
   FileSpreadsheet,
   Users,
@@ -286,7 +284,7 @@ function isExcelFakeDate(value) {
   if (value instanceof Date && !Number.isNaN(value.getTime())) return value.getFullYear() <= 1900;
   const text = String(value).trim();
   if (!text) return true;
-  return /(^|[^0-9])(1899|1900)[\/\-.年]/.test(text);
+  return /(^|[^0-9])(1899|1900)[/\-.年]/.test(text);
 }
 
 function pickDateTime(value, fallback = "") {
@@ -630,12 +628,13 @@ function RepairProgress({ report, actor, writable, dirty, saving, language, onSa
 
 function ReportPhotoPreview({ photo, onClose }) {
   const dialogRef = useRef(null);
+  const hasPhoto = Boolean(photo);
   useEffect(() => {
-    if (!photo || !dialogRef.current) return;
+    if (!hasPhoto || !dialogRef.current) return;
     const previousFocus = document.activeElement;
     if (!dialogRef.current.open) dialogRef.current.showModal();
     return () => { previousFocus?.focus?.(); };
-  }, [Boolean(photo)]);
+  }, [hasPhoto]);
   if (!photo) return null;
   return <dialog ref={dialogRef} aria-label={photo.label} onClose={onClose}
     onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
@@ -1316,7 +1315,6 @@ const MIYAMA_TRANSLATIONS = {
     "排出": "Ejection",
     "吸着": "Vacuum Pick",
     "チャック": "Chuck",
-    "クランプ": "Clamp",
     "グリス": "Grease",
     "油圧": "Hydraulic",
     "空圧": "Pneumatic",
@@ -1898,7 +1896,7 @@ MIYAMA_TRANSLATIONS.th = {
   "設備・部品・トラブル詳細を検索してください":"ค้นหาเครื่องจักร อะไหล่ หรือรายละเอียดปัญหา", "システムへ入る":"เข้าสู่ระบบ",
   "今月停止時間":"เวลาหยุดเดือนนี้", "今月修理時間":"เวลาซ่อมเดือนนี้", "今月参考費用":"ค่าใช้จ่ายโดยประมาณเดือนนี้", "今月報告書":"รายงานเดือนนี้",
   "推定稼働率（2直16H基準）":"อัตราการเดินเครื่องโดยประมาณ (2 กะ / 16 ชม.)", "保全作業に使った時間":"เวลาที่ใช้ในงานบำรุงรักษา",
-  "労務費＋部品費":"ค่าแรง + ค่าอะไหล่", "統合AI":"AI แบบรวม", "対象期間":"ช่วงเวลา",
+  "労務費＋部品費":"ค่าแรง + ค่าอะไหล่", "統合AI":"AI แบบรวม",
   "必要な項目を選択できます。「全部」で報告書を一度に表示します。":"แสดงเฉพาะหัวข้อที่จำเป็นแทนรายงานทั้งหมด"
 };
 
@@ -1971,8 +1969,8 @@ Object.assign(MIYAMA_TRANSLATIONS.th, {
   "重要":"สำคัญ", "通常":"ปกติ", "注意":"ระวัง", "緊急":"ฉุกเฉิน", "必要":"จำเป็น", "不要":"ไม่จำเป็น", "点検不要":"ไม่ต้องตรวจสอบ",
   "原因調査":"การตรวจสอบสาเหตุ", "推定原因":"สาเหตุที่คาดการณ์", "処置":"การแก้ไข", "対策":"มาตรการ", "推奨対策":"มาตรการที่แนะนำ", "確認ポイント":"จุดตรวจสอบ",
   "承認状態":"สถานะการอนุมัติ", "承認ステータス":"สถานะการอนุมัติ", "承認済み":"อนุมัติแล้ว", "承認待ち":"รออนุมัติ", "点検待ち":"รอตรวจสอบ", "差戻し":"ส่งกลับแก้ไข",
-  "確認":"ยืนยัน", "確認・承認":"ตรวจสอบ / อนุมัติ", "操作":"การดำเนินการ", "新規":"ใหม่", "取込":"นำเข้า",
-  "点検":"ตรวจสอบ", "交換":"เปลี่ยน", "給油":"หล่อลื่น", "清掃":"ทำความสะอาด", "調整":"ปรับตั้ง", "修理":"ซ่อม", "校正":"สอบเทียบ", "保全":"บำรุงรักษา",
+  "確認":"ยืนยัน", "操作":"การดำเนินการ", "新規":"ใหม่", "取込":"นำเข้า",
+  "交換":"เปลี่ยน", "給油":"หล่อลื่น", "清掃":"ทำความสะอาด", "調整":"ปรับตั้ง", "修理":"ซ่อม", "校正":"สอบเทียบ", "保全":"บำรุงรักษา",
   "リベット":"รีเวต", "リベットつまり":"รีเวตติดขัด", "つまり":"ติดขัด", "詰まり":"ติดขัด", "詰り":"ติดขัด", "供給不良":"การจ่ายไม่ปกติ",
   "未到達":"ไม่ถึงตำแหน่ง", "未検出":"ตรวจไม่พบ", "異常停止":"หยุดผิดปกติ", "異常":"ผิดปกติ", "破損":"เสียหาย", "摩耗":"สึกหรอ", "劣化":"เสื่อมสภาพ",
   "漏れ":"รั่ว", "油漏れ":"น้ำมันรั่ว", "エア漏れ":"ลมรั่ว", "水漏れ":"น้ำรั่ว", "折れ":"หัก", "割れ":"แตกร้าว", "欠け":"บิ่น", "汚れ":"สกปรก", "焼損":"ไหม้เสียหาย",
@@ -2543,7 +2541,7 @@ async function applyMiyamaLanguage(language = "ja", signal) {
     const value = String(node.nodeValue || "").trim();
     if (!value) return false;
     if (selectedLanguage === "th") {
-      if (/MIYAMA|https?:\/\/|^[A-Z0-9_./#\-]+$/i.test(value)) return false;
+      if (/MIYAMA|https?:\/\/|^[A-Z0-9_./#-]+$/i.test(value)) return false;
       return shouldTranslateLongText(value, "th");
     }
     return containsJapaneseText(value);
@@ -4538,7 +4536,7 @@ async function translateJapaneseChunk(text, targetLanguage = "en", signal) {
 
   if (!response) throw new Error("Translation server is unavailable.");
 
-  let data = {};
+  let data;
   try {
     data = await response.json();
   } catch {
@@ -8651,13 +8649,13 @@ const handleReportExcelUpload = async (e) => {
     const normalizeElite = (value = "") =>
       String(value || "")
         .toLowerCase()
-        .replace(/[　\s\-_/・、。,.;:：]/g, "")
+        .replace(/[\u3000\s\-_/・、。,.;:：]/g, "")
         .trim();
 
     const eliteKeywords = (value = "") =>
       String(value || "")
         .toLowerCase()
-        .split(/[\s　,、。.;:：/\\_\-]+/)
+        .split(/[\s\u3000,、。.;:：/\\_-]+/)
         .map((x) => x.trim())
         .filter((x) => x.length >= 2);
 
@@ -11128,7 +11126,7 @@ function renderHome() {
       /[A-Z]{1,5}-[A-Z0-9]{1,8}(?:\/[A-Z0-9]{1,8})?(?:\s?\[[0-9A-Z]+\])?/g,
       /[A-Z]{2,}[0-9]{1,}[A-Z0-9-]{1,}/g,
       /[0-9][A-Z]{2}[0-9][A-Z0-9]{2,}/g,
-      /[A-Z0-9]{2,}(?:[-\/][A-Z0-9\[\]]+)+/g,
+      /[A-Z0-9]{2,}(?:[-/][A-Z0-9[\]]+)+/g,
     ];
 
     const candidates = [];
@@ -11138,7 +11136,7 @@ function renderHome() {
       found.forEach((item) => {
         const value = item
           .replace(/\s+/g, " ")
-          .replace(/[^A-Z0-9\-\/\[\] ]/g, "")
+          .replace(/[^A-Z0-9\-/[\] ]/g, "")
           .trim();
 
         if (value.length >= 4 && value.length <= 30 && /[0-9]/.test(value)) {
@@ -11428,7 +11426,7 @@ function renderHome() {
                 型式・品番：{preview.partNo || "未検出"}
               </p>
               <p style={{ margin: "0 0 10px", color: "#475569" }}>
-                メーカー候補：{preview.maker || "未検出"}　/　購入先候補：{preview.supplier}
+                メーカー候補：{preview.maker || "未検出"} / 購入先候補：{preview.supplier}
               </p>
               <p style={{ color: "#64748b" }}>{preview.stockAdvice}</p>
 
@@ -11489,7 +11487,7 @@ function renderHome() {
     const eliteNormalizePart = (value = "") =>
       String(value || "")
         .toLowerCase()
-        .replace(/[　\s\-_/・、。,.;:：()（）]/g, "")
+        .replace(/[\u3000\s\-_/・、。,.;:：()（）]/g, "")
         .trim();
 
     const eliteReportStart = addDays(todayText(), -180);
@@ -11989,7 +11987,7 @@ function renderHome() {
                     型式・品番：{row.partNo || row.serialNo || "-"}
                   </p>
                   <p style={{ fontSize: "18px", color: "#475569" }}>
-                    メーカー：{row.maker || "-"}　/　カテゴリ：{row.category || "-"}　/　定期保全：{row.isMaintenanceTarget ? "対象" : "未登録"}
+                    メーカー：{row.maker || "-"} / カテゴリ：{row.category || "-"} / 定期保全：{row.isMaintenanceTarget ? "対象" : "未登録"}
                   </p>
                 </div>
 
@@ -13700,7 +13698,7 @@ function renderHome() {
                   </h2>
 
                   <p style={{ margin: "10px 0 0", color: "#475569", fontSize: "17px", lineHeight: 1.7, whiteSpace: "pre-wrap" }}>
-                    <b>設備：</b>{row.equipment || "-"}　/　<b>目的：</b>{row.purpose || "-"}　/　<b>担当：</b>{row.owner || "-"}
+                    <b>設備：</b>{row.equipment || "-"} / <b>目的：</b>{row.purpose || "-"} / <b>担当：</b>{row.owner || "-"}
                   </p>
                 </div>
 
@@ -14666,7 +14664,7 @@ function renderHome() {
     };
 
     // 2026-Jun-19 / 2026/Jun/19 / 2026 Jun 19
-    const english = text.match(/^(\d{4})[-\/\s]([A-Za-z]{3,9}|\d{1,2})[-\/\s](\d{1,2})/);
+    const english = text.match(/^(\d{4})[-/\s]([A-Za-z]{3,9}|\d{1,2})[-/\s](\d{1,2})/);
     if (english) {
       const mm = monthMap[english[2]] || String(english[2]).padStart(2, "0");
       return `${english[1]}-${mm}-${String(english[3]).padStart(2, "0")}`;
@@ -14763,10 +14761,10 @@ function renderHome() {
 
     for (const file of files) {
       const buffer = await file.arrayBuffer();
-      let text = "";
+      let text;
       try {
         text = new TextDecoder("shift-jis").decode(buffer);
-      } catch (err) {
+      } catch {
         text = new TextDecoder("utf-8").decode(buffer);
       }
       const rows = parseProductionCsvText(text, {
@@ -14823,7 +14821,7 @@ function renderHome() {
       return "NL自動機";
     }
 
-    const parts = raw.split(/[\/／]/).map((x) => x.trim()).filter(Boolean);
+    const parts = raw.split(/[/／]/).map((x) => x.trim()).filter(Boolean);
     const name = (parts.length ? parts[parts.length - 1] : raw)
       .replace(/自働/g, "自動")
       .replace(/設備未設定/g, "NL自動機")
@@ -14837,7 +14835,7 @@ function renderHome() {
 
   function getProductionAnalysis() {
     const keyword = productionSearch.toLowerCase().trim();
-    const keywords = keyword ? keyword.split(/[\s　]+/).filter(Boolean) : [];
+    const keywords = keyword ? keyword.split(/[\s\u3000]+/).filter(Boolean) : [];
     const sourceLogs = productionLogs.filter((log) => {
       if (!keywords.length) return true;
       const text = [log.machine, log.lineName, log.date, log.time, log.alarmNo, log.message, log.status, log.sourceFile].join(" ").toLowerCase();
@@ -15009,7 +15007,7 @@ function renderHome() {
     }
 
     const keywordText = productionSearch.toLowerCase().trim();
-    const keywords = keywordText ? keywordText.split(/[\s　、。,.]+/).filter(Boolean) : [];
+    const keywords = keywordText ? keywordText.split(/[\s\u3000、。,.]+/).filter(Boolean) : [];
     const matchKeywords = (item) => {
       if (!keywords.length) return true;
       const target = [item.source, item.date, item.time, item.machine, item.lineName, item.alarmNo, item.title, item.message, item.reason, item.solution, item.action, item.status].filter(Boolean).join(" ").toLowerCase();
@@ -15442,7 +15440,7 @@ function renderHome() {
         setProductionAiAnswer("質問を入力してください。例：一番生産を止めている設備は？ / センサー異常の対策は？ / 似ている保全報告書を見せて");
         return;
       }
-      const qKeys = q.toLowerCase().split(/[\s　、。,.]+/).filter(Boolean);
+      const qKeys = q.toLowerCase().split(/[\s\u3000、。,.]+/).filter(Boolean);
       const related = allItems
         .map((item) => {
           const text = [item.machine, item.lineName, item.alarmNo, item.title, item.message, item.reason, item.action, item.solution].join(" ").toLowerCase();
@@ -15873,7 +15871,7 @@ function renderHome() {
         ...unifiedCalendarEvents.map((c) => ({ type: "📅 カレンダー", title: c.title || "予定", date: c.date || "-", text: [c.title, c.detail, c.owner, c.category, c.importance].filter(Boolean).join(" ") })),
         ...plannedWorks.map((w) => ({ type: "🏗 計画工事", title: w.title || w.equipment || "計画工事", date: w.date || "-", text: [w.equipment, w.purpose, w.detail, w.owner, w.status, w.risk, w.note].filter(Boolean).join(" ") })),
       ];
-      const keywords = q.split(/[\s　、。,.]+/).filter(Boolean);
+      const keywords = q.split(/[\s\u3000、。,.]+/).filter(Boolean);
       const hits = corpus.map((item) => {
         const all = `${item.type} ${item.title} ${item.date} ${item.text}`.toLowerCase();
         const score = keywords.reduce((s, k) => s + (all.includes(k) ? 2 : 0), 0);

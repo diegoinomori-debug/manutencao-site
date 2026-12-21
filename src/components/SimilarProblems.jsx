@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import { useMemo } from "react";
 import { calculateReport } from "../utils/reportCalculations";
 
 const LABELS = {
@@ -71,11 +71,6 @@ function firstText(...values) {
   return values.find((value) => String(value ?? "").trim()) || "";
 }
 
-function toNumber(value) {
-  const parsed = Number(String(value ?? "").replace(",", "."));
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
 function calculateDowntime(report = {}) {
   return calculateReport(report).stopTimeHours;
 }
@@ -102,7 +97,7 @@ export default function SimilarProblems({
   language = "ja",
 }) {
   const t = LABELS[language] || LABELS.ja;
-  const rows = Array.isArray(problems) ? problems : [];
+  const rows = useMemo(() => Array.isArray(problems) ? problems : [], [problems]);
 
   const statistics = useMemo(() => {
     const downtimes = rows.map(calculateDowntime).filter((value) => value > 0);

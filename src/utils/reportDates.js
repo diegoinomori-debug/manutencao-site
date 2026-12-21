@@ -67,7 +67,7 @@ export function normalizeDateTime(value) {
 
   const text = String(value).trim();
   if (!text || text === "0") return "";
-  if (/^(1899|1900)[\/\-.年]/.test(text)) return "";
+  if (/^(1899|1900)[/\-.年]/.test(text)) return "";
 
   // Excel may return strings like 2026/06/16 8:30, 2026-06-16 08:30, 2026年6月16日 8:30
   const normalized = text

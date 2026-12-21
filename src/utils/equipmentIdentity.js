@@ -16,7 +16,9 @@ export function parseEquipmentKey(key) {
       const [group, line, equipment] = JSON.parse(key.slice(6));
       return { group, line, equipment };
     }
-  } catch {}
+  } catch {
+    // Keep malformed or legacy labels as plain equipment names.
+  }
   return { group: "", line: "", equipment: key };
 }
 

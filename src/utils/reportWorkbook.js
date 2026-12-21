@@ -10,7 +10,8 @@ function reportLines(value, maxWidth = 54) {
     let line = "";
     let width = 0;
     for (const char of text) {
-      const charWidth = /[\u0000-\u007f\uff61-\uff9f]/u.test(char) ? 1 : 2;
+      const code = char.charCodeAt(0);
+      const charWidth = code <= 127 || (code >= 0xff61 && code <= 0xff9f) ? 1 : 2;
       if (width + charWidth > maxWidth) {
         lines.push(line);
         line = "";

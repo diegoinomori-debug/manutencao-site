@@ -27,7 +27,7 @@ export async function askMiyamaAI({
     signal,
   });
 
-  let data = {};
+  let data;
   try {
     data = await response.json();
   } catch {

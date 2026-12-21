@@ -1,13 +1,4 @@
 import * as XLSX from "xlsx";
-function toLocalDateText(date = new Date()) {
-  const d = date instanceof Date ? date : new Date(date);
-  if (Number.isNaN(d.getTime())) return "";
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
-}
-
 function parseLocalDate(dateString) {
   if (!dateString) return null;
   if (dateString instanceof Date && !Number.isNaN(dateString.getTime())) {
@@ -37,16 +28,12 @@ function parseLocalDate(dateString) {
   return d;
 }
 
-function getTodayLocalDate() {
-  return parseLocalDate(toLocalDateText());
-}
-
 function isExcelFakeDate(value) {
   if (value === undefined || value === null || value === "" || value === 0 || value === "0") return true;
   if (value instanceof Date && !Number.isNaN(value.getTime())) return value.getFullYear() <= 1900;
   const text = String(value).trim();
   if (!text) return true;
-  return /(^|[^0-9])(1899|1900)[\/\-.年]/.test(text);
+  return /(^|[^0-9])(1899|1900)[/\-.年]/.test(text);
 }
 
 function pickDateTime(value, fallback = "") {
@@ -85,7 +72,7 @@ function normalizeDateTime(value) {
 
   const text = String(value).trim();
   if (!text || text === "0") return "";
-  if (/^(1899|1900)[\/\-.年]/.test(text)) return "";
+  if (/^(1899|1900)[/\-.年]/.test(text)) return "";
 
   // Excel may return strings like 2026/06/16 8:30, 2026-06-16 08:30, 2026年6月16日 8:30
   const normalized = text

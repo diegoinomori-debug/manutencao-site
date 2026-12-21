@@ -131,7 +131,7 @@ async function mutate(collection, access, action, input, manager) {
     if (old && input.version !== old.version) throw new HttpError(409, "更新されています。画面を開き直してください。");
     if (!manager && !(["progress", "submit"].includes(action) && [old?.assignee, ...(old?.collaborators || [])].includes(actor.uid))) forbidden();
 
-    let task = old;
+    let task;
     let reason = "";
     if (["create", "manage"].includes(action)) {
       if (old && ["完了", "中止", "完了確認待ち"].includes(old.status)) forbidden();
@@ -209,7 +209,10 @@ export default endpoint(["POST"], async (req, res) => {
     const ref = collection.doc(docId(input.id));
     const [doc, history] = await Promise.all([ref.get(), ref.collection("history").orderBy("version", "desc").limit(25).get()]);
     if (!doc.exists) throw new HttpError(404, "業務が見つかりません。");
-    const { facets, dueKey, followKey, sortKey, titleKey, ...task } = doc.data();
+    const task = doc.data();
+    for (const key of ["facets", "dueKey", "followKey", "sortKey", "titleKey", "needsReview", "unassigned"]) {
+      delete task[key];
+    }
     return res.status(200).json({ task: { ...task, id: doc.id }, history: history.docs.map(row => ({ id: row.id, ...row.data() })),
       canProgress: profile.readOnly !== true && (manager || [task.assignee, ...task.collaborators].includes(decoded.uid)) });
   }

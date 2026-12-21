@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { TASK_PRIORITIES, TASK_STATUSES, TASK_WAIT_REASONS, TASK_QUEUES, taskTitleKey } from "../../lib/task-model";
 import { readTaskSheet } from "../utils/taskImport";
 import "./ServiceTasks.css";
@@ -31,7 +31,7 @@ export default function ServiceTasks({ user, machines, openLink }) {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
-  const [linkRecords, setLinkRecords] = useState([]);
+  const [links, setLinks] = useState(null);
   const editorRef = useRef(null);
   const editorKey = draft?.id || (draft ? "new-" + (draft.source?.row ?? "") : "");
 
@@ -42,7 +42,7 @@ export default function ServiceTasks({ user, machines, openLink }) {
     }
   }, [editorKey]);
 
-  async function request(input, signal) {
+  const request = useCallback(async (input, signal) => {
     const token = await user.getIdToken();
     const result = await fetch("/api/tasks", {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
@@ -51,18 +51,20 @@ export default function ServiceTasks({ user, machines, openLink }) {
     const data = await result.json();
     if (!result.ok) throw new Error(data.error || "通信に失敗しました。");
     return data;
-  }
+  }, [user]);
 
   const linkKind = draft?.link?.kind;
   useEffect(() => {
-    setLinkRecords([]);
     if (!linkKind || !manager) return;
     const abort = new AbortController();
     request({ action: "links", kind: linkKind }, abort.signal)
-      .then(result => setLinkRecords(result.records))
+      .then(result => {
+        if (!abort.signal.aborted) setLinks({ kind: linkKind, records: result.records });
+      })
       .catch(error => { if (!abort.signal.aborted) setMessage(error.message); });
     return () => abort.abort();
-  }, [linkKind, manager, user]);
+  }, [linkKind, manager, request]);
+  const linkRecords = links?.kind === linkKind ? links?.records || [] : [];
 
   useEffect(() => {
     const abort = new AbortController();
@@ -71,7 +73,7 @@ export default function ServiceTasks({ user, machines, openLink }) {
       setManager(result.manager);
     }).catch(error => { if (!abort.signal.aborted) setMessage(error.message); });
     return () => abort.abort();
-  }, [user]);
+  }, [request]);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -86,7 +88,7 @@ export default function ServiceTasks({ user, machines, openLink }) {
       }
     }).finally(() => { if (!abort.signal.aborted) setLoading(false); });
     return () => abort.abort();
-  }, [query, user]);
+  }, [query, request]);
 
   function apply(next, refreshCounts = false) {
     setFilter(next);
@@ -155,7 +157,7 @@ export default function ServiceTasks({ user, machines, openLink }) {
       .then(result => setDuplicateCheck({ ...result, page: previewPage }))
       .catch(error => { if (!abort.signal.aborted) setMessage(error.message); });
     return () => abort.abort();
-  }, [preview, previewPage, manager, user]);
+  }, [preview, previewPage, manager, request]);
 
   const editableStatus = draft && openStatuses.includes(detail?.task.status || draft.status);
   const canEditManagement = editableStatus && manager;
@@ -273,7 +275,7 @@ export default function ServiceTasks({ user, machines, openLink }) {
           const assignee = matches.length === 1 ? matches[0].uid : "";
           const possible = row.repeated || (duplicateCheck?.page === previewPage && duplicateCheck.matches.includes(taskTitleKey(row.name)));
           return <article key={row.row} className="serviceTasksPreview">
-            <strong>{row.row}行　{row.name || "業務名なし"}</strong>
+            <strong>{row.row}行 {row.name || "業務名なし"}</strong>
             <p>担当者 {row.assignee || "—"} ／ 予定 {row.cells[5] || "—"} {row.cells[6]} ／ 実績 {row.cells[7] || "—"}</p>
             {row.notes && <p>{row.notes}</p>}
             <p>{[...row.issues, row.assignee && !assignee && "担当者を要確認", possible && "重複候補"].filter(Boolean).join(" ／ ")}</p>

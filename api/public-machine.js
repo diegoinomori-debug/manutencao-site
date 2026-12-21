@@ -12,7 +12,8 @@ const partFields = ["groupName", "lineName", "equipment", "machine", "machineNam
 const states = new Map([["未対応", "Aguardando reparo"], ["対応中", "Reparo em andamento"], ["完了", "Reparo concluído"]]);
 
 function requestedMachine(key) {
-  if (typeof key !== "string" || !key || key.length > 500 || /[\u0000-\u001f\u007f]/.test(key)) return "";
+  if (typeof key !== "string" || !key || key.length > 500) return "";
+  if (Array.from(key).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) return "";
   if (key.startsWith("asset:")) {
     const { group, line, equipment } = parseEquipmentKey(key);
     if ([group, line, equipment].every(value => typeof value === "string" && value === value.trim()) &&
